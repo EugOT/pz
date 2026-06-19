@@ -20,12 +20,12 @@ pub const Rule = enum {
 // -- Detection --
 
 pub fn isTableLine(line: []const u8) bool {
-    const t = std.mem.trimLeft(u8, line, " \t");
+    const t = std.mem.trimStart(u8, line, " \t");
     return t.len > 0 and t[0] == '|';
 }
 
 pub fn isSepLine(line: []const u8) bool {
-    const t = std.mem.trimLeft(u8, line, " \t");
+    const t = std.mem.trimStart(u8, line, " \t");
     if (t.len < 3 or t[0] != '|') return false;
     for (t) |c| {
         switch (c) {
@@ -39,7 +39,7 @@ pub fn isSepLine(line: []const u8) bool {
 // -- Cell splitting --
 
 pub fn splitCells(line: []const u8, buf: *[max_cols][]const u8) usize {
-    const t = std.mem.trimLeft(u8, line, " \t");
+    const t = std.mem.trimStart(u8, line, " \t");
     var rest = t;
     if (rest.len > 0 and rest[0] == '|') rest = rest[1..];
     if (rest.len > 0 and rest[rest.len - 1] == '|') rest = rest[0 .. rest.len - 1];

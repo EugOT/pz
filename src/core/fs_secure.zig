@@ -19,7 +19,7 @@ pub fn ensureDirPath(path: []const u8) !void {
         if (builtin.os.tag == .windows) return error.Unsupported;
         var root = try std.fs.openDirAbsolute("/", .{});
         defer root.close();
-        try root.makePath(std.mem.trimLeft(u8, path, "/"));
+        try root.makePath(std.mem.trimStart(u8, path, "/"));
         var dir = try std.fs.openDirAbsolute(path, .{ .iterate = true });
         defer dir.close();
         try dir.chmod(dir_mode);

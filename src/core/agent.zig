@@ -1084,7 +1084,7 @@ pub const MultiTracker = struct {
 
 fn lastLine(text: []const u8) ?[]const u8 {
     if (text.len == 0) return null;
-    const trimmed = std.mem.trimRight(u8, text, "\n");
+    const trimmed = std.mem.trimEnd(u8, text, "\n");
     if (trimmed.len == 0) return null;
     if (std.mem.lastIndexOfScalar(u8, trimmed, '\n')) |pos| {
         return trimmed[pos + 1 ..];

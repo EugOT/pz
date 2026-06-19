@@ -329,7 +329,7 @@ pub fn sseNext(self: anytype) anyerror!?providers.Event {
             return null;
         };
 
-        const raw = std.mem.trimRight(u8, raw_line, "\r");
+        const raw = std.mem.trimEnd(u8, raw_line, "\r");
         if (try processSseLine(self, raw)) |ev| return ev;
     }
 }
@@ -339,7 +339,7 @@ fn processSseLine(self: anytype, raw: []const u8) anyerror!?providers.Event {
     const data = if (std.mem.startsWith(u8, raw, "data: "))
         raw["data: ".len..]
     else if (std.mem.startsWith(u8, raw, "data:"))
-        std.mem.trimLeft(u8, raw["data:".len..], " ")
+        std.mem.trimStart(u8, raw["data:".len..], " ")
     else
         return null;
 
@@ -537,7 +537,6 @@ pub fn SseStream(comptime Cfg: type) type {
             self.arena.deinit();
             alloc.destroy(self);
         }
-
 
         pub fn initFields(alloc: std.mem.Allocator) Self {
             return .{

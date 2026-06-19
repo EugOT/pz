@@ -921,7 +921,6 @@ pub fn mdWrapIter(text: []const u8, w: usize) MdWrapIter {
     return .{ .text = text, .pos = 0, .w = w };
 }
 
-
 pub fn countLines(text: []const u8, w: usize) usize {
     if (w == 0) return 0;
     if (text.len == 0) return 0;
@@ -1297,7 +1296,6 @@ fn writeEllipsisUtf8(
     return col;
 }
 
-
 fn rowAscii(frm: *const frame.Frame, y: usize, out: []u8) ![]const u8 {
     std.debug.assert(out.len >= frm.w);
     var x: usize = 0;
@@ -1324,7 +1322,7 @@ fn frameRowsSnap(
     while (y <= y1) : (y += 1) {
         if (y != y0) try out.append(alloc, '\n');
         const row = try rowAscii(frm, y, raw);
-        const trimmed = std.mem.trimRight(u8, row, " ");
+        const trimmed = std.mem.trimEnd(u8, row, " ");
         try std.fmt.format(out.writer(alloc), "{d}:{s}", .{ y, trimmed });
     }
     return out.toOwnedSlice(alloc);

@@ -5914,7 +5914,7 @@ fn getGitBranch(alloc: std.mem.Allocator) ![]u8 {
     defer alloc.free(head);
     const prefix = "ref: refs/heads/";
     if (std.mem.startsWith(u8, head, prefix)) {
-        const rest = std.mem.trimRight(u8, head[prefix.len..], "\n\r ");
+        const rest = std.mem.trimEnd(u8, head[prefix.len..], "\n\r ");
         return try alloc.dupe(u8, rest);
     }
     // Detached HEAD — show "detached" like pi
@@ -7020,7 +7020,7 @@ fn pasteImage(alloc: std.mem.Allocator, ui: *tui_harness.Ui, tmp_dir: []const u8
     }
     // macOS: check clipboard for image via osascript
     const argv = [_][]const u8{
-        "/usr/bin/osascript",                                                                                            "-e",
+        "/usr/bin/osascript", "-e",
         "try\nset theType to (clipboard info for «class PNGf»)\nreturn \"image\"\non error\nreturn \"none\"\nend try",
     };
     const result = std.process.Child.run(.{
