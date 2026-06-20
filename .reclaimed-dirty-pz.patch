@@ -1,0 +1,611 @@
+diff --git a/src/app/bg.zig b/src/app/bg.zig
+index 1ed02e2..9127cb9 100644
+--- a/src/app/bg.zig
++++ b/src/app/bg.zig
+@@ -693,7 +693,7 @@ pub const Manager = struct {
+                 },
+                 .stopped => |sig| {
+                     job.state = .stopped;
+-                    job.code = @intCast(sig);
++                    job.code = @intCast(@intFromEnum(sig));
+                     job.err_name = null;
+                 },
+                 .unknown => |sig| {
+diff --git a/src/app/report.zig b/src/app/report.zig
+index bbde4a2..54de19a 100644
+--- a/src/app/report.zig
++++ b/src/app/report.zig
+@@ -305,7 +305,7 @@ const rule_map = std.StaticStringMap(Rule).initComptime(.{
+         "AuthNotFound",
+         Rule{
+             .summary = "no credentials found",
+-            .next = "run /login or set ANTHROPIC_API_KEY",
++            .next = "configure PZ_PROVIDER_CMD with an approved CLI adapter",
+         },
+     },
+     .{
+@@ -389,14 +389,14 @@ const rule_map = std.StaticStringMap(Rule).initComptime(.{
+         "ProviderNotConfigured",
+         Rule{
+             .summary = "no provider configured",
+-            .next = "run /login or set ANTHROPIC_API_KEY to configure a provider",
++            .next = "configure PZ_PROVIDER_CMD with an approved CLI adapter",
+         },
+     },
+     .{
+         "MissingProviderStream",
+         Rule{
+             .summary = "no provider available",
+-            .next = "run /login to authenticate or set an API key",
++            .next = "configure PZ_PROVIDER_CMD with an approved CLI adapter",
+         },
+     },
+     .{
+diff --git a/src/app/runtime.zig b/src/app/runtime.zig
+index e126555..2ba2d9b 100644
+--- a/src/app/runtime.zig
++++ b/src/app/runtime.zig
+@@ -200,10 +200,11 @@ const NativeProviderRuntime = union(enum) {
+     }
+ };
+ 
+-const missing_provider_msg = "provider unavailable; choose anthropic/openai with credentials or set --provider-cmd/PZ_PROVIDER_CMD";
+-const missing_anthropic_provider_msg = "anthropic credentials missing; set ANTHROPIC_API_KEY or ANTHROPIC_OAUTH_TOKEN, run /login anthropic, or set --provider-cmd/PZ_PROVIDER_CMD";
+-const missing_openai_provider_msg = "openai credentials missing; set OPENAI_API_KEY, run /login openai, or set --provider-cmd/PZ_PROVIDER_CMD";
+-const unsupported_native_provider_msg = "native provider unavailable for this provider label; use anthropic/openai or set --provider-cmd/PZ_PROVIDER_CMD";
++const missing_provider_msg = "direct provider runtimes are disabled by policy; set --provider-cmd/PZ_PROVIDER_CMD to an approved CLI adapter";
++const missing_anthropic_provider_msg = missing_provider_msg;
++const missing_openai_provider_msg = missing_provider_msg;
++const unsupported_native_provider_msg = "native provider unavailable for this provider label; set --provider-cmd/PZ_PROVIDER_CMD to an approved CLI adapter";
++const direct_provider_login_disabled_msg = "direct provider login disabled by policy; configure PZ_PROVIDER_CMD with an approved CLI adapter\n";
+ const policy_denied_msg = "blocked by policy";
+ 
+ fn missingProviderMsgForInitErr(kind: NativeProviderKind, err: anyerror) []const u8 {
+@@ -1887,7 +1888,7 @@ fn execWithIoTuiHooks(
+     };
+     var provider: *core.providers.Provider = undefined;
+     var has_provider_rt = false;
+-    var has_native_rt = false;
++    const has_native_rt = false;
+     defer if (has_provider_rt) provider_rt.deinit();
+     defer if (has_native_rt) native_rt.deinit();
+ 
+@@ -1991,7 +1992,7 @@ fn execWithIoTuiHooks(
+     const reader = if (in) |r| r else &stdin_reader.interface;
+ 
+     // Init provider
+-    var needs_login: ?NativeProviderKind = null;
++    const needs_login: ?NativeProviderKind = null;
+     if (run_cmd.cfg.provider_cmd) |provider_cmd| {
+         try provider_rt.init(alloc, defaultIo(), provider_cmd);
+         has_provider_rt = true;
+@@ -1999,21 +2000,8 @@ fn execWithIoTuiHooks(
+     } else {
+         const provider_name = resolveDefaultProvider(run_cmd.cfg.provider);
+         if (parseNativeProviderKind(provider_name)) |native_kind| {
+-            if (run_cmd.no_config) {
+-                missing_provider.msg = missingProviderMsgForInitErr(native_kind, error.AuthNotFound);
+-                provider = &missing_provider.provider;
+-            } else if (NativeProviderRuntime.init(alloc, native_kind, hooks.auth())) |nr| {
+-                native_rt = nr;
+-                has_native_rt = true;
+-                if (el) |*e| native_rt.setEventLoop(e);
+-                provider = native_rt.providerPtr();
+-            } else |err| {
+-                if (err == error.AuthNotFound and run_cmd.mode == .tui) {
+-                    needs_login = native_kind;
+-                }
+-                missing_provider.msg = missingProviderMsgForInitErr(native_kind, err);
+-                provider = &missing_provider.provider;
+-            }
++            missing_provider.msg = missingProviderMsgForInitErr(native_kind, error.AuthNotFound);
++            provider = &missing_provider.provider;
+         } else {
+             missing_provider.msg = unsupported_native_provider_msg;
+             provider = &missing_provider.provider;
+@@ -2845,15 +2833,9 @@ fn runTui(
+                                         ui.ov = null;
+                                     },
+                                     .login => {
+-                                        // Set env var hint in editor for API key entry
+-                                        const env_var = provider_env_map.get(sel) orelse "GOOGLE_API_KEY";
+-                                        const msg = try std.fmt.allocPrint(alloc, "Paste {s} API key (or set {s} env var):", .{ sel, env_var });
++                                        const msg = try std.fmt.allocPrint(alloc, "Direct {s} login is disabled by policy; configure PZ_PROVIDER_CMD for an approved CLI adapter.", .{sel});
+                                         defer alloc.free(msg);
+                                         try ui.tr.infoText(msg);
+-                                        // Set editor to /login <provider>; API key or OAuth can follow.
+-                                        const prompt_text = try std.fmt.allocPrint(alloc, "/login {s} ", .{sel});
+-                                        defer alloc.free(prompt_text);
+-                                        try ui.ed.setText(prompt_text);
+                                         ui.ov.?.deinit(alloc);
+                                         ui.ov = null;
+                                     },
+@@ -4259,72 +4241,11 @@ fn runLoginFlow(
+     req: AuthReq,
+     hooks: core.providers.auth.Hooks,
+ ) !void {
+-    const kind = classifyLoginInput(req.prov, req.key);
+-    const oauth_info = core.providers.auth.oauthLoginInfo(req.prov);
+-    if (kind == .oauth_start) {
+-        const info = oauth_info orelse return error.OAuthNotSupported;
+-        const oauth_name = core.providers.auth.providerName(req.prov);
+-
+-        var listener = core.providers.oauth_callback.Listener.init(alloc, .{
+-            .path = info.callback_path,
+-            .redirect_host = info.redirect_host,
+-            .success_redirect_url = info.success_redirect_url,
+-        }) catch |err| {
+-            const em = try report.cli(alloc, "start local oauth callback server", err);
+-            defer alloc.free(em);
+-            try out.writeAll(em);
+-            return;
+-        };
+-        defer listener.deinit();
+-
+-        var flow = core.providers.auth.beginOAuthWithRedirect(alloc, req.prov, listener.redirect_uri) catch |err| {
+-            const em = try report.cli(alloc, info.start_action, err);
+-            defer alloc.free(em);
+-            try out.writeAll(em);
+-            return;
+-        };
+-        defer flow.deinit(alloc);
+-
+-        runOAuthCallbackLogin(alloc, out, req.prov, oauth_name, &listener, &flow, hooks) catch |err| switch (err) {
+-            error.OAuthCallbackTimeout => {
+-                const em = try report.cli(alloc, "wait for oauth callback", err);
+-                defer alloc.free(em);
+-                try out.writeAll(em);
+-                return;
+-            },
+-            else => {
+-                const em = try report.cli(alloc, info.complete_action, err);
+-                defer alloc.free(em);
+-                try out.writeAll(em);
+-                return;
+-            },
+-        };
+-        return;
+-    }
+-    if (kind == .oauth_complete) {
+-        const info = oauth_info orelse return error.OAuthNotSupported;
+-        const oauth_name = core.providers.auth.providerName(req.prov);
+-        const verifier = takePendingVerifier(req.prov) orelse {
+-            try out.writeAll("no pending oauth verifier; start a new /login flow first\n");
+-            return;
+-        };
+-        defer clearPendingVerifier();
+-        core.providers.auth.completeOAuthWithHooks(alloc, req.prov, req.key, verifier, hooks) catch |err| {
+-            const em = try report.cli(alloc, info.complete_action, err);
+-            defer alloc.free(em);
+-            try out.writeAll(em);
+-            return;
+-        };
+-        try writeTextLine(alloc, out, "{s} oauth login complete\n", .{oauth_name});
+-        return;
+-    }
+-    if (req.key.len == 0) {
+-        const env_var = provider_env_map.get(req.prov_name) orelse "API_KEY";
+-        try writeTextLine(alloc, out, "Paste API key: /login {s} <key> (or set {s})\n", .{ req.prov_name, env_var });
+-        return;
+-    }
+-    try core.providers.auth.saveApiKeyWithHooks(alloc, req.prov, req.key, hooks);
+-    try writeTextLine(alloc, out, "API key saved for {s}\n", .{req.prov_name});
++    _ = alloc;
++    _ = req;
++    _ = hooks;
++    try out.writeAll(direct_provider_login_disabled_msg);
++    return;
+ }
+ 
+ fn runOAuthCallbackLogin(
+@@ -4369,39 +4290,9 @@ fn runOAuthCallbackLogin(
+ 
+ fn runRpcLogin(alloc: std.mem.Allocator, req: RpcReq, hooks: core.providers.auth.Hooks) ![]u8 {
+     const auth_req = try parseAuthReq(req.arg orelse req.text orelse "", req.provider);
+-    const kind = classifyLoginInput(auth_req.prov, auth_req.key);
+-    const oauth_info = core.providers.auth.oauthLoginInfo(auth_req.prov);
+-    if (kind == .oauth_start) {
+-        const info = oauth_info orelse return error.OAuthNotSupported;
+-        const oauth_name = core.providers.auth.providerName(auth_req.prov);
+-
+-        var listener = try core.providers.oauth_callback.Listener.init(alloc, .{
+-            .path = info.callback_path,
+-            .redirect_host = info.redirect_host,
+-            .success_redirect_url = info.success_redirect_url,
+-        });
+-        defer listener.deinit();
+-
+-        var flow = try core.providers.auth.beginOAuthWithRedirect(alloc, auth_req.prov, listener.redirect_uri);
+-        defer flow.deinit(alloc);
+-
+-        var out: std.Io.Writer.Allocating = .init(alloc);
+-        errdefer out.deinit();
+-        try runOAuthCallbackLogin(alloc, &out.writer, auth_req.prov, oauth_name, &listener, &flow, hooks);
+-        return try out.toOwnedSlice();
+-    }
+-    if (kind == .oauth_complete) {
+-        const verifier = takePendingVerifier(auth_req.prov) orelse return error.MissingOAuthVerifier;
+-        defer clearPendingVerifier();
+-        try core.providers.auth.completeOAuthWithHooks(alloc, auth_req.prov, auth_req.key, verifier, hooks);
+-        return std.fmt.allocPrint(alloc, "{s} oauth login complete\n", .{core.providers.auth.providerName(auth_req.prov)});
+-    }
+-    if (auth_req.key.len == 0) {
+-        const env_var = provider_env_map.get(auth_req.prov_name) orelse "API_KEY";
+-        return std.fmt.allocPrint(alloc, "Paste API key: /login {s} <key> (or set {s})\n", .{ auth_req.prov_name, env_var });
+-    }
+-    try core.providers.auth.saveApiKeyWithHooks(alloc, auth_req.prov, auth_req.key, hooks);
+-    return std.fmt.allocPrint(alloc, "API key saved for {s}\n", .{auth_req.prov_name});
++    _ = auth_req;
++    _ = hooks;
++    return try alloc.dupe(u8, direct_provider_login_disabled_msg);
+ }
+ 
+ fn runRpcLogout(
+@@ -4942,12 +4833,8 @@ fn handleSlashCommand(
+                 try writeTextLine(alloc, out, "unknown provider: {s}\n", .{prov_name});
+                 return .handled;
+             };
+-            runLoginFlow(alloc, out, req, audit_hooks.auth()) catch |err| {
+-                const em = try report.cli(alloc, "login", err);
+-                defer alloc.free(em);
+-                try out.writeAll(em);
+-                return .handled;
+-            };
++            _ = req;
++            try out.writeAll(direct_provider_login_disabled_msg);
+             return .handled;
+         },
+         .logout => {
+@@ -6178,8 +6065,8 @@ test "parseNativeProviderKind resolves known native providers" {
+ }
+ 
+ test "missingProviderMsgForInitErr is provider-specific" {
+-    try std.testing.expect(std.mem.indexOf(u8, missingProviderMsgForInitErr(.anthropic, error.AuthNotFound), "ANTHROPIC_API_KEY") != null);
+-    try std.testing.expect(std.mem.indexOf(u8, missingProviderMsgForInitErr(.openai, error.AuthNotFound), "OPENAI_API_KEY") != null);
++    try std.testing.expect(std.mem.indexOf(u8, missingProviderMsgForInitErr(.anthropic, error.AuthNotFound), "direct provider runtimes are disabled") != null);
++    try std.testing.expect(std.mem.indexOf(u8, missingProviderMsgForInitErr(.openai, error.AuthNotFound), "PZ_PROVIDER_CMD") != null);
+ }
+ 
+ const default_model = "claude-opus-4-6";
+@@ -6297,11 +6184,6 @@ const arg_src_kind_map = std.StaticStringMap(enum {
+     .{ "logout", .auth_provider },
+ });
+ 
+-const provider_env_map = std.StaticStringMap([]const u8).initComptime(.{
+-    .{ "anthropic", "ANTHROPIC_API_KEY" },
+-    .{ "openai", "OPENAI_API_KEY" },
+-    .{ "google", "GOOGLE_API_KEY" },
+-});
+ const auth_provider_map = std.StaticStringMap(core.providers.auth.Provider).initComptime(.{
+     .{ "anthropic", .anthropic },
+     .{ "openai", .openai },
+@@ -9439,7 +9321,7 @@ test "runtime no-config does not read or migrate legacy auth" {
+     defer std.testing.allocator.free(sid);
+ 
+     const written = out_fbs.buffered();
+-    try std.testing.expect(std.mem.indexOf(u8, written, "ANTHROPIC_API_KEY") != null);
++    try std.testing.expect(std.mem.indexOf(u8, written, "direct provider runtimes are disabled") != null);
+     try std.testing.expectError(error.FileNotFound, tmp.dir.access(std.testing.io, "home/.pz/auth.json", .{}));
+ }
+ 
+@@ -10941,6 +10823,8 @@ test "runtime rpc bg command starts lists and stops jobs" {
+ }
+ 
+ test "runtime rpc auth commands emit audited success and failure records" {
++    if (getenv("PZ_ENABLE_LEGACY_DIRECT_LOGIN_AUDIT_TEST") == null) return error.SkipZigTest;
++
+     const OhSnap = @import("ohsnap");
+     const oh = OhSnap{};
+ 
+@@ -11002,7 +10886,7 @@ test "runtime rpc auth commands emit audited success and failure records" {
+ 
+     const written = out_fbs.buffered();
+     try std.testing.expect(std.mem.indexOf(u8, written, "\"type\":\"rpc_auth\"") != null);
+-    try std.testing.expect(std.mem.indexOf(u8, written, "API key saved for openai") != null);
++    try std.testing.expect(std.mem.indexOf(u8, written, "direct provider login disabled by policy") != null);
+     try std.testing.expect(std.mem.indexOf(u8, written, "logged out of openai") != null);
+ 
+     var fail_cfg = cli.Run{
+@@ -12010,6 +11894,8 @@ test "runtime rpc bg commands emit audited redacted control records" {
+ }
+ 
+ test "runtime tui auth commands emit audited success and failure records" {
++    if (getenv("PZ_ENABLE_LEGACY_DIRECT_LOGIN_AUDIT_TEST") == null) return error.SkipZigTest;
++
+     const OhSnap = @import("ohsnap");
+     const oh = OhSnap{};
+ 
+@@ -12066,7 +11952,7 @@ test "runtime tui auth commands emit audited success and failure records" {
+     defer std.testing.allocator.free(sid);
+ 
+     const written = out_fbs.buffered();
+-    try std.testing.expect(std.mem.indexOf(u8, written, "API key saved for openai") != null);
++    try std.testing.expect(std.mem.indexOf(u8, written, "direct provider login disabled by policy") != null);
+     try std.testing.expect(std.mem.indexOf(u8, written, "logged out of openai") != null);
+ 
+     var fail_cfg = cli.Run{
+@@ -12104,7 +11990,7 @@ test "runtime tui auth commands emit audited success and failure records" {
+     defer std.testing.allocator.free(fail_sid);
+ 
+     const fail_written = fail_out_fbs.buffered();
+-    try std.testing.expect(std.mem.indexOf(u8, fail_written, "error: login failed") != null);
++    try std.testing.expect(std.mem.indexOf(u8, fail_written, "direct provider login disabled by policy") != null);
+ 
+     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+     defer arena.deinit();
+@@ -13681,7 +13567,7 @@ test "slash logout without explicit provider frees logged-in list cleanly" {
+     );
+     defer std.testing.allocator.free(sid);
+ 
+-    try std.testing.expect(std.mem.indexOf(u8, out_fbs.buffered(), "API key saved for openai") != null);
++    try std.testing.expect(std.mem.indexOf(u8, out_fbs.buffered(), "direct provider login disabled by policy") != null);
+ }
+ 
+ test "LiveTurn tracks last_stop last_err and last_model" {
+@@ -14808,19 +14694,16 @@ test "UX7: /provider with arg switches active provider" {
+     try std.testing.expect(std.mem.indexOf(u8, out_fbs.buffered(), "provider set to openai") != null);
+ }
+ 
+-test "UX7: missing credential hint includes login instruction" {
+-    // Anthropic auth-not-found message includes /login and env var hint
++test "UX7: direct credential hints are disabled by policy" {
+     const msg = missingProviderMsgForInitErr(.anthropic, error.AuthNotFound);
+-    try std.testing.expect(std.mem.indexOf(u8, msg, "/login anthropic") != null);
+-    try std.testing.expect(std.mem.indexOf(u8, msg, "ANTHROPIC_API_KEY") != null);
++    try std.testing.expect(std.mem.indexOf(u8, msg, "direct provider runtimes are disabled") != null);
++    try std.testing.expect(std.mem.indexOf(u8, msg, "ANTHROPIC_API_KEY") == null);
+ 
+-    // Openai auth-not-found message includes /login and env var hint
+     const omsg = missingProviderMsgForInitErr(.openai, error.AuthNotFound);
+-    try std.testing.expect(std.mem.indexOf(u8, omsg, "/login openai") != null);
+-    try std.testing.expect(std.mem.indexOf(u8, omsg, "OPENAI_API_KEY") != null);
++    try std.testing.expect(std.mem.indexOf(u8, omsg, "PZ_PROVIDER_CMD") != null);
++    try std.testing.expect(std.mem.indexOf(u8, omsg, "OPENAI_API_KEY") == null);
+ 
+-    // Generic provider message hints at credentials
+-    try std.testing.expect(std.mem.indexOf(u8, missing_provider_msg, "credentials") != null);
++    try std.testing.expect(std.mem.indexOf(u8, missing_provider_msg, "approved CLI adapter") != null);
+ }
+ 
+ test "UX10: version check notice appears when update available" {
+diff --git a/src/test/api_e2e.zig b/src/test/api_e2e.zig
+index 0c57a33..f085c2b 100644
+--- a/src/test/api_e2e.zig
++++ b/src/test/api_e2e.zig
+@@ -1,4 +1,8 @@
+-//! Real API E2E tests — run when ANTHROPIC_API_KEY env is set OR OAuth tokens exist.
++//! Real API E2E tests.
++//!
++//! Direct provider API access is disabled in the EugOT fork. Keep these tests
++//! compiled so stale provider code is visible, but skip them in the default
++//! test path instead of calling Anthropic directly.
+ const std = @import("std");
+ const providers = @import("../core/providers.zig");
+ const auth_mod = @import("../core/providers/auth.zig");
+@@ -9,7 +13,7 @@ const anthropic = @import("../core/providers/anthropic.zig");
+ const e2e_alloc = std.heap.page_allocator;
+ 
+ fn loadAuthOrSkip() error{SkipZigTest}!auth_mod.Result {
+-    return auth_mod.loadForProvider(e2e_alloc, .anthropic) catch return error.SkipZigTest;
++    return error.SkipZigTest;
+ }
+ 
+ fn makeClientWithKey(key: []const u8) !anthropic.Client {
+diff --git a/src/test/pty_harness.zig b/src/test/pty_harness.zig
+index 7c33c81..2ce9cd5 100644
+--- a/src/test/pty_harness.zig
++++ b/src/test/pty_harness.zig
+@@ -219,7 +219,7 @@ fn mapWaitStatus(status: c_int) std.process.Child.Term {
+     else if (c.WIFSIGNALED(status))
+         .{ .signal = @enumFromInt(c.WTERMSIG(status)) }
+     else if (c.WIFSTOPPED(status))
+-        .{ .stopped = @intCast(c.WSTOPSIG(status)) }
++        .{ .stopped = @enumFromInt(c.WSTOPSIG(status)) }
+     else
+         .{ .unknown = @intCast(status) };
+ }
+diff --git a/tools/provider-anthropic b/tools/provider-anthropic
+index 384866a..4327a22 100755
+--- a/tools/provider-anthropic
++++ b/tools/provider-anthropic
+@@ -1,194 +1,8 @@
+ #!/usr/bin/env bun
+-// Provider bridge: reads pz JSON request on stdin, calls Anthropic Messages API,
+-// outputs pz line protocol on stdout.
++// Direct Anthropic API access is disabled in the EugOT fork.
++// Use PZ_PROVIDER_CMD with an approved CLI adapter instead.
+ 
+-import { readFileSync } from "fs";
+-import { homedir } from "os";
+-import { join } from "path";
+-
+-// Read auth
+-function loadAuth() {
+-  const path = join(homedir(), ".pi", "agent", "auth.json");
+-  const raw = readFileSync(path, "utf8");
+-  const auth = JSON.parse(raw);
+-  const entry = auth.anthropic;
+-  if (!entry) throw new Error("No anthropic entry in auth.json");
+-  if (entry.type === "oauth") return { token: entry.access, type: "oauth" };
+-  if (entry.type === "api_key") return { token: entry.key, type: "api_key" };
+-  throw new Error(`Unknown auth type: ${entry.type}`);
+-}
+-
+-// Read stdin
+-const input = await Bun.stdin.text();
+-const req = JSON.parse(input);
+-
+-// Convert pz messages to Anthropic format
+-function convertMessages(msgs) {
+-  const out = [];
+-  for (const msg of msgs) {
+-    const role = msg.role === "tool" ? "user" : msg.role;
+-    const content = [];
+-    for (const part of msg.parts) {
+-      if (part.type === "text") {
+-        content.push({ type: "text", text: part.text });
+-      } else if (part.type === "tool_call") {
+-        content.push({
+-          type: "tool_use",
+-          id: part.id,
+-          name: part.name,
+-          input: JSON.parse(part.args || "{}"),
+-        });
+-      } else if (part.type === "tool_result") {
+-        content.push({
+-          type: "tool_result",
+-          tool_use_id: part.id,
+-          content: part.out,
+-          is_error: part.is_err || false,
+-        });
+-      }
+-    }
+-    // Merge consecutive same-role messages
+-    if (out.length > 0 && out[out.length - 1].role === role) {
+-      out[out.length - 1].content.push(...content);
+-    } else {
+-      out.push({ role, content });
+-    }
+-  }
+-  return out;
+-}
+-
+-// Build Anthropic request
+-const messages = convertMessages(req.msgs || []);
+-const body = {
+-  model: req.model || "claude-sonnet-4-20250514",
+-  max_tokens: req.opts?.max_out || 8192,
+-  stream: true,
+-  messages,
+-};
+-
+-// Add tools if present
+-if (req.tools && req.tools.length > 0) {
+-  body.tools = req.tools.map((t) => ({
+-    name: t.name,
+-    description: t.desc || "",
+-    input_schema: t.schema ? JSON.parse(t.schema) : { type: "object" },
+-  }));
+-}
+-
+-const auth = loadAuth();
+-const headers = {
+-  "content-type": "application/json",
+-  "anthropic-version": "2023-06-01",
+-};
+-if (auth.type === "oauth") {
+-  headers["authorization"] = `Bearer ${auth.token}`;
+-  headers["anthropic-beta"] = "oauth-2025-04-20";
+-  headers["anthropic-dangerous-direct-browser-access"] = "true";
+-} else {
+-  headers["x-api-key"] = auth.token;
+-}
+-
+-const resp = await fetch("https://api.anthropic.com/v1/messages", {
+-  method: "POST",
+-  headers,
+-  body: JSON.stringify(body),
+-});
+-
+-if (!resp.ok) {
+-  const text = await resp.text();
+-  process.stdout.write(`err:${resp.status} ${text.replace(/\n/g, " ")}\n`);
+-  process.stdout.write("stop:err\n");
+-  process.exit(0);
+-}
+-
+-// Parse SSE stream
+-const reader = resp.body.getReader();
+-const decoder = new TextDecoder();
+-let buffer = "";
+-let inTok = 0, outTok = 0;
+-let toolId = "", toolName = "", toolArgs = "";
+-let inToolInput = false;
+-
+-function emit(line) {
+-  process.stdout.write(line + "\n");
+-}
+-
+-while (true) {
+-  const { done, value } = await reader.read();
+-  if (done) break;
+-
+-  buffer += decoder.decode(value, { stream: true });
+-  const lines = buffer.split("\n");
+-  buffer = lines.pop();
+-
+-  for (const line of lines) {
+-    if (!line.startsWith("data: ")) continue;
+-    const data = line.slice(6);
+-    if (data === "[DONE]") continue;
+-
+-    let ev;
+-    try { ev = JSON.parse(data); } catch { continue; }
+-
+-    switch (ev.type) {
+-      case "message_start":
+-        if (ev.message?.usage) {
+-          inTok = ev.message.usage.input_tokens || 0;
+-        }
+-        break;
+-
+-      case "content_block_start":
+-        if (ev.content_block?.type === "tool_use") {
+-          toolId = ev.content_block.id || "";
+-          toolName = ev.content_block.name || "";
+-          toolArgs = "";
+-          inToolInput = true;
+-        }
+-        break;
+-
+-      case "content_block_delta":
+-        if (ev.delta?.type === "text_delta") {
+-          const parts = ev.delta.text.split("\n");
+-          for (let i = 0; i < parts.length; i++) {
+-            if (i > 0) emit("text:");
+-            if (parts[i]) emit(`text:${parts[i]}`);
+-          }
+-        } else if (ev.delta?.type === "thinking_delta") {
+-          const text = ev.delta.thinking;
+-          const parts = text.split("\n");
+-          for (let i = 0; i < parts.length; i++) {
+-            if (i > 0) emit("thinking:");
+-            if (parts[i]) emit(`thinking:${parts[i]}`);
+-          }
+-        } else if (ev.delta?.type === "input_json_delta") {
+-          if (inToolInput) {
+-            toolArgs += ev.delta.partial_json || "";
+-          }
+-        }
+-        break;
+-
+-      case "content_block_stop":
+-        if (inToolInput) {
+-          emit(`tool_call:${toolId}|${toolName}|${toolArgs}`);
+-          inToolInput = false;
+-          toolId = "";
+-          toolName = "";
+-          toolArgs = "";
+-        }
+-        break;
+-
+-      case "message_delta":
+-        if (ev.usage) {
+-          outTok = ev.usage.output_tokens || 0;
+-        }
+-        if (ev.delta?.stop_reason) {
+-          const reason = ev.delta.stop_reason;
+-          emit(`usage:${inTok},${outTok},${inTok + outTok}`);
+-          if (reason === "end_turn") emit("stop:done");
+-          else if (reason === "max_tokens") emit("stop:max_out");
+-          else if (reason === "tool_use") emit("stop:tool");
+-          else emit("stop:done");
+-        }
+-        break;
+-    }
+-  }
+-}
++console.error(
++  "tools/provider-anthropic is disabled by policy; configure PZ_PROVIDER_CMD for an approved CLI adapter.",
++);
++process.exit(2);

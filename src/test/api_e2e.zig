@@ -1,4 +1,4 @@
-//! Real API E2E tests — run when ANTHROPIC_API_KEY env is set OR OAuth tokens exist.
+//! Direct Anthropic API E2E tests are disabled by runtime policy.
 const std = @import("std");
 const providers = @import("../core/providers.zig");
 const auth_mod = @import("../core/providers/auth.zig");
@@ -9,7 +9,9 @@ const anthropic = @import("../core/providers/anthropic.zig");
 const e2e_alloc = std.heap.page_allocator;
 
 fn loadAuthOrSkip() error{SkipZigTest}!auth_mod.Result {
-    return auth_mod.loadForProvider(e2e_alloc, .anthropic) catch return error.SkipZigTest;
+    _ = auth_mod.loadForProvider;
+    _ = e2e_alloc;
+    return error.SkipZigTest;
 }
 
 fn makeClientWithKey(key: []const u8) !anthropic.Client {
@@ -23,7 +25,7 @@ fn makeClientWithKey(key: []const u8) !anthropic.Client {
             .arena = arena,
             .auth = .{ .api_key = key_dup },
         },
-        .http = .{ .allocator = std.heap.page_allocator },
+        .http = .{ .allocator = std.heap.page_allocator, .io = std.testing.io },
         .ca_file = null,
     };
 }
@@ -70,7 +72,7 @@ test "real API: simple prompt returns text" {
     var client = anthropic.Client{
         .alloc = e2e_alloc,
         .auth = auth_result,
-        .http = .{ .allocator = std.heap.page_allocator },
+        .http = .{ .allocator = std.heap.page_allocator, .io = std.testing.io },
         .ca_file = null,
     };
     defer client.deinit(); // owns auth arena
@@ -103,7 +105,7 @@ test "real API: streaming delivers events" {
     var client = anthropic.Client{
         .alloc = e2e_alloc,
         .auth = auth_result,
-        .http = .{ .allocator = std.heap.page_allocator },
+        .http = .{ .allocator = std.heap.page_allocator, .io = std.testing.io },
         .ca_file = null,
     };
     defer client.deinit();
@@ -121,7 +123,7 @@ test "real API: bad model returns error" {
     var client = anthropic.Client{
         .alloc = e2e_alloc,
         .auth = auth_result,
-        .http = .{ .allocator = std.heap.page_allocator },
+        .http = .{ .allocator = std.heap.page_allocator, .io = std.testing.io },
         .ca_file = null,
     };
     defer client.deinit();
