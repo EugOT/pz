@@ -75,6 +75,16 @@ pub const SyslogFwd = struct {
     }
 };
 
+/// Permission posture for tool/plugin execution. `prompt` asks the user before
+/// destructive actions (interactive default), `auto` runs allowed actions
+/// without prompting (headless), `deny` rejects anything not explicitly allowed
+/// by policy. The plugin layer consults this alongside the policy gate.
+pub const PermissionMode = enum {
+    prompt,
+    auto,
+    deny,
+};
+
 pub const Config = struct {
     mode: args.Mode,
     model: []u8,
@@ -87,6 +97,12 @@ pub const Config = struct {
     policy_lock: core.policy.Lock = .{},
     audit_overflow: core.policy.AuditOverflow = .drop_oldest,
     syslog_fwd: ?SyslogFwd = null,
+    /// Global plugin enable flag. When false, the plugin layer (tools/panels
+    /// from ~/.pz) is not discovered or loaded at all — a hard off switch for
+    /// the security-sensitive extension surface. Defaults on.
+    plugins_allowed: bool = true,
+    /// Permission posture for tool/plugin execution (see `PermissionMode`).
+    permission_mode: PermissionMode = .prompt,
 
     pub fn deinit(self: *Config, alloc: std.mem.Allocator) void {
         if (self.syslog_fwd) |*fwd| fwd.deinit(alloc);

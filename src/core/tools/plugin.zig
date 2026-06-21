@@ -899,7 +899,9 @@ test "tools path is a file (NotDir): discover treats it as empty, no error" {
 
 test "unreadable tools dir: discover propagates the error, not a silent empty" {
     // Root ignores POSIX mode bits, so the chmod-to-000 trap would not fire.
-    if (std.posix.geteuid() == 0) return error.SkipZigTest;
+    // Use the libc euid (cross-platform: std.posix.geteuid is not surfaced on
+    // every target/build-graph in 0.16; std.c.geteuid always is).
+    if (std.c.geteuid() == 0) return error.SkipZigTest;
 
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
