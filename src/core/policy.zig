@@ -739,9 +739,9 @@ pub fn parseSignedDoc(alloc: std.mem.Allocator, json: []const u8) !SignedDoc {
 
 /// Serialize a policy document to JSON.
 pub fn encodeDoc(alloc: std.mem.Allocator, doc: Doc) ![]u8 {
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer buf.deinit(alloc);
-    const w = buf.writer(alloc);
+    var buf: std.Io.Writer.Allocating = .init(alloc);
+    errdefer buf.deinit();
+    const w = &buf.writer;
 
     try w.writeAll("{\"version\":");
     try w.print("{d}", .{doc.version});
@@ -816,7 +816,7 @@ pub fn encodeDoc(alloc: std.mem.Allocator, doc: Doc) ![]u8 {
         try w.writeByte('}');
     }
     try w.writeAll("]}");
-    return try buf.toOwnedSlice(alloc);
+    return try buf.toOwnedSlice();
 }
 
 pub fn encodeSignedDoc(alloc: std.mem.Allocator, doc: Doc, kp: signing.KeyPair) ![]u8 {
@@ -830,9 +830,9 @@ pub fn encodeSignedDoc(alloc: std.mem.Allocator, doc: Doc, kp: signing.KeyPair) 
     const kid = signing.keyIdFromPk(pk);
     const kid_hex = std.fmt.bytesToHex(kid, .lower);
 
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer buf.deinit(alloc);
-    const w = buf.writer(alloc);
+    var buf: std.Io.Writer.Allocating = .init(alloc);
+    errdefer buf.deinit();
+    const w = &buf.writer;
 
     try w.writeAll(payload[0 .. payload.len - 1]);
     try w.writeAll(",\"signature\":{\"alg\":\"ed25519\",\"key_id\":\"");
@@ -842,7 +842,7 @@ pub fn encodeSignedDoc(alloc: std.mem.Allocator, doc: Doc, kp: signing.KeyPair) 
     try w.writeAll("\",\"sig\":\"");
     try w.print("{s}", .{&sig_hex});
     try w.writeAll("\"}}");
-    return try buf.toOwnedSlice(alloc);
+    return try buf.toOwnedSlice();
 }
 
 pub fn hashDoc(alloc: std.mem.Allocator, doc: Doc) ![64]u8 {
@@ -854,7 +854,12 @@ pub fn hashDoc(alloc: std.mem.Allocator, doc: Doc) ![64]u8 {
     return std.fmt.bytesToHex(digest, .lower);
 }
 
-pub fn loadResolved(alloc: std.mem.Allocator, cwd: ?[]const u8, home: ?[]const u8) LoadError!Resolved {
+pub fn loadResolved(
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    cwd: ?[]const u8,
+    home: ?[]const u8,
+) LoadError!Resolved {
     var docs: [2]?SignedDoc = .{ null, null };
     var doc_n: usize = 0;
     errdefer {
@@ -866,7 +871,7 @@ pub fn loadResolved(alloc: std.mem.Allocator, cwd: ?[]const u8, home: ?[]const u
     if (home) |home_path| {
         const path = try std.fs.path.join(alloc, &.{ home_path, policy_rel_path });
         defer alloc.free(path);
-        if (try loadSignedDocFile(alloc, path, home)) |doc| {
+        if (try loadSignedDocFile(alloc, io, path, home)) |doc| {
             docs[doc_n] = doc;
             doc_n += 1;
         }
@@ -874,7 +879,7 @@ pub fn loadResolved(alloc: std.mem.Allocator, cwd: ?[]const u8, home: ?[]const u
     if (cwd) |cwd_path| {
         const path = try std.fs.path.join(alloc, &.{ cwd_path, policy_rel_path });
         defer alloc.free(path);
-        if (try loadSignedDocFile(alloc, path, home)) |doc| {
+        if (try loadSignedDocFile(alloc, io, path, home)) |doc| {
             docs[doc_n] = doc;
             doc_n += 1;
         }
@@ -939,7 +944,10 @@ pub fn loadResolved(alloc: std.mem.Allocator, cwd: ?[]const u8, home: ?[]const u
     };
     errdefer deinitDoc(alloc, merged);
 
-    const hash_hex = try hashDoc(alloc, merged);
+    const hash_hex = hashDoc(alloc, merged) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidPolicy,
+    };
 
     for (docs[0..doc_n]) |maybe_doc| {
         deinitSignedDoc(alloc, maybe_doc.?);
@@ -953,27 +961,34 @@ pub fn loadResolved(alloc: std.mem.Allocator, cwd: ?[]const u8, home: ?[]const u
     };
 }
 
-pub fn loadLock(alloc: std.mem.Allocator, cwd: ?[]const u8, home: ?[]const u8) LoadError!Lock {
-    const resolved = try loadResolved(alloc, cwd, home);
+pub fn loadLock(alloc: std.mem.Allocator, io: std.Io, cwd: ?[]const u8, home: ?[]const u8) LoadError!Lock {
+    const resolved = try loadResolved(alloc, io, cwd, home);
     defer deinitResolved(alloc, resolved);
     return resolved.doc.lock;
 }
 
-fn loadSignedDocFile(alloc: std.mem.Allocator, path: []const u8, home: ?[]const u8) LoadError!?SignedDoc {
+fn loadSignedDocFile(
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    path: []const u8,
+    home: ?[]const u8,
+) LoadError!?SignedDoc {
     if (!std.fs.path.isAbsolute(path)) return error.InvalidPolicy;
-    const file = std.fs.openFileAbsolute(path, .{}) catch |err| switch (err) {
+    const file = std.Io.Dir.openFileAbsolute(io, path, .{}) catch |err| switch (err) {
         error.FileNotFound => return null,
         else => return error.InvalidPolicy,
     };
-    defer file.close();
+    defer file.close(io);
 
-    const raw = file.readToEndAlloc(alloc, 256 * 1024) catch |err| switch (err) {
+    var buf: [4096]u8 = undefined;
+    var reader = file.readerStreaming(io, &buf);
+    const raw = reader.interface.allocRemaining(alloc, .limited(256 * 1024)) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidPolicy,
     };
     defer alloc.free(raw);
 
-    return verifySignedPolicyAt(alloc, raw, std.time.timestamp(), home) catch |err| switch (err) {
+    return verifySignedPolicyAt(alloc, raw, std.Io.Clock.real.now(io).toSeconds(), home) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.PolicyExpired => return error.PolicyExpired,
         error.GenerationRollback => return error.GenerationRollback,
@@ -990,19 +1005,24 @@ fn dupRule(alloc: std.mem.Allocator, rule: Rule) !Rule {
     };
 }
 
-pub fn loadApprovalBind(alloc: std.mem.Allocator, cwd: ?[]const u8, home: ?[]const u8) LoadError!ApprovalBind {
+pub fn loadApprovalBind(
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    cwd: ?[]const u8,
+    home: ?[]const u8,
+) LoadError!ApprovalBind {
     var sha = std.crypto.hash.sha2.Sha256.init(.{});
     var saw = false;
 
     if (home) |home_path| {
         const path = try std.fs.path.join(alloc, &.{ home_path, policy_rel_path });
         defer alloc.free(path);
-        saw = try hashPolicyFile(alloc, &sha, "home", path) or saw;
+        saw = try hashPolicyFile(alloc, io, &sha, "home", path) or saw;
     }
     if (cwd) |cwd_path| {
         const path = try std.fs.path.join(alloc, &.{ cwd_path, policy_rel_path });
         defer alloc.free(path);
-        saw = try hashPolicyFile(alloc, &sha, "cwd", path) or saw;
+        saw = try hashPolicyFile(alloc, io, &sha, "cwd", path) or saw;
     }
     if (!saw) return .{ .version = ver_current };
 
@@ -1015,18 +1035,21 @@ pub fn loadApprovalBind(alloc: std.mem.Allocator, cwd: ?[]const u8, home: ?[]con
 
 fn hashPolicyFile(
     alloc: std.mem.Allocator,
+    io: std.Io,
     sha: *std.crypto.hash.sha2.Sha256,
     tag: []const u8,
     path: []const u8,
 ) LoadError!bool {
     if (!std.fs.path.isAbsolute(path)) return error.InvalidPolicy;
-    const file = std.fs.openFileAbsolute(path, .{}) catch |err| switch (err) {
+    const file = std.Io.Dir.openFileAbsolute(io, path, .{}) catch |err| switch (err) {
         error.FileNotFound => return false,
         else => return error.InvalidPolicy,
     };
-    defer file.close();
+    defer file.close(io);
 
-    const raw = file.readToEndAlloc(alloc, 256 * 1024) catch |err| switch (err) {
+    var buf: [4096]u8 = undefined;
+    var reader = file.readerStreaming(io, &buf);
+    const raw = reader.interface.allocRemaining(alloc, .limited(256 * 1024)) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidPolicy,
     };
@@ -1619,7 +1642,7 @@ test "loadResolved sets locked when signed policy present" {
     const cwd = try tmp.dir.realpathAlloc(testing.allocator, "cwd");
     defer testing.allocator.free(cwd);
 
-    const resolved = try loadResolved(testing.allocator, cwd, null);
+    const resolved = try loadResolved(testing.allocator, testing.io, cwd, null);
     defer deinitResolved(testing.allocator, resolved);
 
     try testing.expect(resolved.locked);
@@ -1627,7 +1650,7 @@ test "loadResolved sets locked when signed policy present" {
 }
 
 test "loadResolved not locked without policy files" {
-    const resolved = try loadResolved(testing.allocator, null, null);
+    const resolved = try loadResolved(testing.allocator, testing.io, null, null);
     defer deinitResolved(testing.allocator, resolved);
 
     try testing.expect(!resolved.locked);
@@ -1661,7 +1684,7 @@ test "loadResolved rejects unsigned file in lock mode" {
     const cwd = try tmp.dir.realpathAlloc(testing.allocator, "cwd");
     defer testing.allocator.free(cwd);
 
-    try testing.expectError(error.InvalidPolicy, loadResolved(testing.allocator, cwd, home));
+    try testing.expectError(error.InvalidPolicy, loadResolved(testing.allocator, testing.io, cwd, home));
 }
 
 fn testKeyPair() !signing.KeyPair {
@@ -1672,7 +1695,7 @@ fn testKeyPair() !signing.KeyPair {
 test "loadApprovalBind falls back to version without signed policy" {
     const OhSnap = @import("ohsnap");
     const oh = OhSnap{};
-    const bind = try loadApprovalBind(testing.allocator, null, null);
+    const bind = try loadApprovalBind(testing.allocator, testing.io, null, null);
     defer bind.deinit(testing.allocator);
 
     const Snap = struct {
@@ -1728,7 +1751,7 @@ test "loadApprovalBind hashes verified home and cwd policy docs" {
     try tmp.dir.writeFile(.{ .sub_path = "home/.pz/policy.json", .data = home_raw });
     try tmp.dir.writeFile(.{ .sub_path = "repo/.pz/policy.json", .data = repo_raw_a });
 
-    const bind_a = try loadApprovalBind(testing.allocator, repo, home);
+    const bind_a = try loadApprovalBind(testing.allocator, testing.io, repo, home);
     defer bind_a.deinit(testing.allocator);
 
     const repo_rules_b = [_]Rule{.{ .pattern = "*.txt", .effect = .deny }};
@@ -1736,7 +1759,7 @@ test "loadApprovalBind hashes verified home and cwd policy docs" {
     defer testing.allocator.free(repo_raw_b);
     try tmp.dir.writeFile(.{ .sub_path = "repo/.pz/policy.json", .data = repo_raw_b });
 
-    const bind_b = try loadApprovalBind(testing.allocator, repo, home);
+    const bind_b = try loadApprovalBind(testing.allocator, testing.io, repo, home);
     defer bind_b.deinit(testing.allocator);
 
     const Snap = struct {
@@ -1815,7 +1838,7 @@ test "loadResolved merges verified bundles and hashes effective doc" {
     const cwd_abs = try tmp.dir.realpathAlloc(testing.allocator, "cwd");
     defer testing.allocator.free(cwd_abs);
 
-    const resolved = try loadResolved(testing.allocator, cwd_abs, home_abs);
+    const resolved = try loadResolved(testing.allocator, testing.io, cwd_abs, home_abs);
     defer deinitResolved(testing.allocator, resolved);
 
     const Snap = struct {
@@ -1866,7 +1889,7 @@ test "loadResolved merges verified bundles and hashes effective doc" {
 test "loadResolved returns stable empty effective hash" {
     const OhSnap = @import("ohsnap");
     const oh = OhSnap{};
-    const resolved = try loadResolved(testing.allocator, null, null);
+    const resolved = try loadResolved(testing.allocator, testing.io, null, null);
     defer deinitResolved(testing.allocator, resolved);
 
     const Snap = struct {
@@ -2195,9 +2218,9 @@ test "property: empty effective hash and bind stay stable" {
     const zc = @import("zcheck");
     try zc.check(struct {
         fn prop(_: struct { n: u8 }) bool {
-            const a = loadResolved(testing.allocator, null, null) catch return false;
+            const a = loadResolved(testing.allocator, testing.io, null, null) catch return false;
             defer deinitResolved(testing.allocator, a);
-            const b = loadResolved(testing.allocator, null, null) catch return false;
+            const b = loadResolved(testing.allocator, testing.io, null, null) catch return false;
             defer deinitResolved(testing.allocator, b);
 
             if (a.has_files or b.has_files) return false;
@@ -2323,10 +2346,10 @@ test "signed deny cannot be weakened by unsigned allow" {
     defer testing.allocator.free(cwd);
 
     // Unsigned cwd policy fails to load alongside signed home policy
-    try testing.expectError(error.InvalidPolicy, loadResolved(testing.allocator, cwd, home));
+    try testing.expectError(error.InvalidPolicy, loadResolved(testing.allocator, testing.io, cwd, home));
 
     // Even if only home is loaded, deny * still denies everything
-    const resolved = try loadResolved(testing.allocator, null, home);
+    const resolved = try loadResolved(testing.allocator, testing.io, null, home);
     defer deinitResolved(testing.allocator, resolved);
 
     try testing.expectEqual(Effect.deny, evaluate(resolved.doc.rules, "any/path.zig", null));

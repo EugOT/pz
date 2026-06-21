@@ -12,6 +12,7 @@ pub const changelog = build_options.changelog;
 pub const ParseError = Args.ParseError || config.Err;
 
 pub const Run = struct {
+    io: std.Io = std.Io.failing,
     mode: Args.Mode,
     prompt: ?[]const u8,
     cfg: config.Config,
@@ -47,7 +48,8 @@ pub const Command = union(enum) {
 
 pub fn parse(
     alloc: std.mem.Allocator,
-    dir: std.fs.Dir,
+    io: std.Io,
+    dir: std.Io.Dir,
     argv: []const []const u8,
     env: config.Env,
 ) ParseError!Command {
@@ -58,13 +60,14 @@ pub fn parse(
     if (parsed.show_changelog) return .{ .changelog = changelog_text };
     if (parsed.show_upgrade) return .upgrade;
 
-    var cfg = try config.discover(alloc, dir, parsed, env);
+    var cfg = try config.discover(alloc, io, dir, parsed, env);
     errdefer cfg.deinit(alloc);
     const mode = selectMode(parsed, cfg);
     if (mode == .print and parsed.prompt == null) return error.MissingPrintPrompt;
 
     return .{
         .run = .{
+            .io = io,
             .mode = mode,
             .prompt = parsed.prompt,
             .cfg = cfg,

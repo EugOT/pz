@@ -29,19 +29,22 @@ pub const Env = struct {
         return self.tmp_dir orelse tmp_dir_default;
     }
 
-    pub fn fromProcess(alloc: std.mem.Allocator) !Env {
+    pub fn fromMap(
+        alloc: std.mem.Allocator,
+        environ_map: *const std.process.Environ.Map,
+    ) !Env {
         return .{
-            .model = try dupEnv(alloc, "PZ_MODEL"),
-            .models = try dupEnv(alloc, "PZ_MODELS"),
-            .provider = try dupEnv(alloc, "PZ_PROVIDER"),
-            .session_dir = try dupEnv(alloc, "PZ_SESSION_DIR"),
-            .mode = try dupEnv(alloc, "PZ_MODE"),
-            .theme = try dupEnv(alloc, "PZ_THEME"),
-            .provider_cmd = try dupEnv(alloc, "PZ_PROVIDER_CMD"),
-            .home = try validatedHome(alloc),
-            .tmp_dir = try dupEnv(alloc, "TMPDIR"),
-            .state_dir = try dupEnv(alloc, "PZ_STATE_DIR"),
-            .xdg_state_home = try dupEnv(alloc, "XDG_STATE_HOME"),
+            .model = try dupEnvMap(alloc, environ_map, "PZ_MODEL"),
+            .models = try dupEnvMap(alloc, environ_map, "PZ_MODELS"),
+            .provider = try dupEnvMap(alloc, environ_map, "PZ_PROVIDER"),
+            .session_dir = try dupEnvMap(alloc, environ_map, "PZ_SESSION_DIR"),
+            .mode = try dupEnvMap(alloc, environ_map, "PZ_MODE"),
+            .theme = try dupEnvMap(alloc, environ_map, "PZ_THEME"),
+            .provider_cmd = try dupEnvMap(alloc, environ_map, "PZ_PROVIDER_CMD"),
+            .home = try validatedHome(alloc, environ_map),
+            .tmp_dir = try dupEnvMap(alloc, environ_map, "TMPDIR"),
+            .state_dir = try dupEnvMap(alloc, environ_map, "PZ_STATE_DIR"),
+            .xdg_state_home = try dupEnvMap(alloc, environ_map, "XDG_STATE_HOME"),
         };
     }
 
@@ -109,8 +112,11 @@ pub fn validateHome(home: ?[]const u8) ?[]const u8 {
 }
 
 /// Read and validate HOME from env, allocating a copy. Called once at startup.
-fn validatedHome(alloc: std.mem.Allocator) error{OutOfMemory}!?[]const u8 {
-    const raw = try dupEnv(alloc, "HOME") orelse return null;
+fn validatedHome(
+    alloc: std.mem.Allocator,
+    environ_map: *const std.process.Environ.Map,
+) error{OutOfMemory}!?[]const u8 {
+    const raw = try dupEnvMap(alloc, environ_map, "HOME") orelse return null;
     if (validateHome(raw) != null) return raw;
     alloc.free(raw);
     return null;
@@ -183,9 +189,9 @@ pub const Err = @typeInfo(
     @typeInfo(@TypeOf(discover)).@"fn".return_type.?,
 ).error_union.error_set;
 
-fn writeAutoCfg(dir: std.fs.Dir, data: []const u8) !void {
-    try dir.makePath(".pz");
-    try dir.writeFile(.{ .sub_path = auto_cfg_path, .data = data });
+fn writeAutoCfg(dir: std.Io.Dir, data: []const u8) !void {
+    try dir.createDirPath(std.testing.io, ".pz");
+    try dir.writeFile(std.testing.io, .{ .sub_path = auto_cfg_path, .data = data });
 }
 
 const SettingsCfg = struct {
@@ -259,7 +265,8 @@ test "pz state load returns null without overrideable home" {
 
 pub fn discover(
     alloc: std.mem.Allocator,
-    dir: std.fs.Dir,
+    io: std.Io,
+    dir: std.Io.Dir,
     parsed: args.Parsed,
     env: Env,
 ) !Config {
@@ -271,9 +278,9 @@ pub fn discover(
     };
     errdefer out.deinit(alloc);
 
-    const cwd = try dir.realpathAlloc(alloc, ".");
+    const cwd = try dir.realPathFileAlloc(io, ".", alloc);
     defer alloc.free(cwd);
-    const resolved = try core.policy.loadResolved(alloc, cwd, env.home);
+    const resolved = try core.policy.loadResolved(alloc, io, cwd, env.home);
     defer core.policy.deinitResolved(alloc, resolved);
     out.policy_lock = resolved.doc.lock;
     out.audit_overflow = resolved.doc.audit_overflow;
@@ -281,20 +288,20 @@ pub fn discover(
     if (out.policy_lock.cfg) {
         switch (parsed.cfg) {
             .auto => {
-                if (try hasFile(dir, auto_cfg_path)) return error.PolicyLockedConfig;
-                if (try hasGlobalSettings(alloc, env.home)) return error.PolicyLockedConfig;
+                if (try hasFile(dir, io, auto_cfg_path)) return error.PolicyLockedConfig;
+                if (try hasGlobalSettings(alloc, io, env.home)) return error.PolicyLockedConfig;
             },
             .off, .path => return error.PolicyLockedConfig,
         }
     } else if (parsed.cfg != .off) {
-        if (try loadGlobalSettings(alloc, env.home)) |global_cfg| {
+        if (try loadGlobalSettings(alloc, io, env.home)) |global_cfg| {
             defer global_cfg.deinit();
             try applySettingsCfg(alloc, &out, global_cfg.value, error.InvalidFileMode);
         }
     }
 
     if (!out.policy_lock.cfg) {
-        if (try loadFile(alloc, dir, parsed.cfg)) |file_cfg| {
+        if (try loadFile(alloc, io, dir, parsed.cfg)) |file_cfg| {
             defer file_cfg.deinit();
             try applyRawCfg(
                 alloc,
@@ -401,16 +408,17 @@ const FileCfg = struct {
 
 fn loadFile(
     alloc: std.mem.Allocator,
-    dir: std.fs.Dir,
+    io: std.Io,
+    dir: std.Io.Dir,
     cfg_sel: args.ConfigSelection,
 ) !?std.json.Parsed(FileCfg) {
     const path = switch (cfg_sel) {
         .off => return null,
         .path => |p| p,
-        .auto => if (hasFile(dir, auto_cfg_path) catch false) auto_cfg_path else return null,
+        .auto => if (hasFile(dir, io, auto_cfg_path) catch false) auto_cfg_path else return null,
     };
 
-    const raw = try dir.readFileAlloc(alloc, path, 1024 * 1024);
+    const raw = try dir.readFileAlloc(io, path, alloc, .limited(1024 * 1024));
     defer alloc.free(raw);
 
     const parsed = try std.json.parseFromSlice(FileCfg, alloc, raw, .{
@@ -420,7 +428,11 @@ fn loadFile(
     return parsed;
 }
 
-fn loadGlobalSettings(alloc: std.mem.Allocator, home: ?[]const u8) !?std.json.Parsed(SettingsCfg) {
+fn loadGlobalSettings(
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    home: ?[]const u8,
+) !?std.json.Parsed(SettingsCfg) {
     const home_path = home orelse return null;
     if (home_path.len == 0) return null;
     if (std.mem.indexOfScalar(u8, home_path, 0) != null) return null;
@@ -428,13 +440,15 @@ fn loadGlobalSettings(alloc: std.mem.Allocator, home: ?[]const u8) !?std.json.Pa
     defer alloc.free(path);
     if (!std.fs.path.isAbsolute(path)) return error.InvalidHomePath;
 
-    var file = std.fs.openFileAbsolute(path, .{}) catch |err| switch (err) {
+    var file = std.Io.Dir.openFileAbsolute(io, path, .{}) catch |err| switch (err) {
         error.FileNotFound => return null,
         else => return err,
     };
-    defer file.close();
+    defer file.close(io);
 
-    const raw = try file.readToEndAlloc(alloc, 1024 * 1024);
+    var buf: [4096]u8 = undefined;
+    var reader = file.readerStreaming(io, &buf);
+    const raw = try reader.interface.allocRemaining(alloc, .limited(1024 * 1024));
     defer alloc.free(raw);
 
     const parsed = try std.json.parseFromSlice(SettingsCfg, alloc, raw, .{
@@ -444,13 +458,13 @@ fn loadGlobalSettings(alloc: std.mem.Allocator, home: ?[]const u8) !?std.json.Pa
     return parsed;
 }
 
-fn hasGlobalSettings(alloc: std.mem.Allocator, home: ?[]const u8) !bool {
+fn hasGlobalSettings(alloc: std.mem.Allocator, io: std.Io, home: ?[]const u8) !bool {
     const home_path = home orelse return false;
     const path = try std.fs.path.join(alloc, &.{ home_path, auto_cfg_path });
     defer alloc.free(path);
     if (!std.fs.path.isAbsolute(path)) return error.InvalidHomePath;
 
-    std.fs.accessAbsolute(path, .{}) catch |err| switch (err) {
+    std.Io.Dir.accessAbsolute(io, path, .{}) catch |err| switch (err) {
         error.FileNotFound => return false,
         else => return err,
     };
@@ -554,8 +568,8 @@ fn pick(primary: ?[]const u8, fallback: ?[]const u8) ?[]const u8 {
     return fallback;
 }
 
-fn hasFile(dir: std.fs.Dir, path: []const u8) !bool {
-    dir.access(path, .{}) catch |err| switch (err) {
+fn hasFile(dir: std.Io.Dir, io: std.Io, path: []const u8) !bool {
+    dir.access(io, path, .{}) catch |err| switch (err) {
         error.FileNotFound => return false,
         else => return err,
     };
@@ -586,11 +600,13 @@ fn replaceOptStr(
     dst.* = next;
 }
 
-fn dupEnv(alloc: std.mem.Allocator, key: []const u8) error{OutOfMemory}!?[]const u8 {
-    return std.process.getEnvVarOwned(alloc, key) catch |err| switch (err) {
-        error.EnvironmentVariableNotFound, error.InvalidWtf8 => return null,
-        error.OutOfMemory => return error.OutOfMemory,
-    };
+fn dupEnvMap(
+    alloc: std.mem.Allocator,
+    environ_map: *const std.process.Environ.Map,
+    key: []const u8,
+) error{OutOfMemory}!?[]const u8 {
+    const value = environ_map.get(key) orelse return null;
+    return try alloc.dupe(u8, value);
 }
 
 test "config uses defaults when no sources are present" {
@@ -598,7 +614,7 @@ test "config uses defaults when no sources are present" {
     defer tmp.cleanup();
 
     const parsed = try args.parse(&.{});
-    var cfg = try discover(std.testing.allocator, tmp.dir, parsed, .{});
+    var cfg = try discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{});
     defer cfg.deinit(std.testing.allocator);
 
     try std.testing.expect(cfg.mode == .tui);
@@ -617,7 +633,7 @@ test "config precedence is file then env then flags" {
     try writeAutoCfg(tmp.dir, "{\"mode\":\"print\",\"model\":\"file-model\",\"session_dir\":\"file-sessions\",\"theme\":\"light\",\"provider_cmd\":\"file-cmd\"}");
 
     const parsed = try args.parse(&.{ "--tui", "--model", "flag-model", "--provider-cmd", "flag-cmd" });
-    var cfg = try discover(std.testing.allocator, tmp.dir, parsed, .{
+    var cfg = try discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{
         .model = "env-model",
         .provider = "env-provider",
         .session_dir = "env-sessions",
@@ -644,7 +660,7 @@ test "config no-config bypasses file source" {
     try writeAutoCfg(tmp.dir, "{\"mode\":\"print\",\"model\":\"file-model\"}");
 
     const parsed = try args.parse(&.{"--no-config"});
-    var cfg = try discover(std.testing.allocator, tmp.dir, parsed, .{});
+    var cfg = try discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{});
     defer cfg.deinit(std.testing.allocator);
 
     try std.testing.expect(cfg.mode == .tui);
@@ -668,7 +684,7 @@ test "config no-config suppresses global settings" {
     defer std.testing.allocator.free(home_abs);
 
     const parsed = try args.parse(&.{"--no-config"});
-    var cfg = try discover(std.testing.allocator, tmp.dir, parsed, .{ .home = home_abs });
+    var cfg = try discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{ .home = home_abs });
     defer cfg.deinit(std.testing.allocator);
 
     try std.testing.expectEqualStrings(model_default, cfg.model);
@@ -685,7 +701,7 @@ test "config explicit path loads file" {
     });
 
     const parsed = try args.parse(&.{ "--config", "custom.json" });
-    var cfg = try discover(std.testing.allocator, tmp.dir, parsed, .{});
+    var cfg = try discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{});
     defer cfg.deinit(std.testing.allocator);
 
     try std.testing.expect(cfg.mode == .print);
@@ -707,6 +723,7 @@ test "config rejects invalid env mode and invalid file mode" {
     const parsed = try args.parse(&.{});
     try std.testing.expectError(error.InvalidEnvMode, discover(
         std.testing.allocator,
+        std.testing.io,
         tmp.dir,
         parsed,
         .{
@@ -717,6 +734,7 @@ test "config rejects invalid env mode and invalid file mode" {
     try writeAutoCfg(tmp.dir, "{\"mode\":\"bad\"}");
     try std.testing.expectError(error.InvalidFileMode, discover(
         std.testing.allocator,
+        std.testing.io,
         tmp.dir,
         parsed,
         .{},
@@ -728,7 +746,7 @@ test "config accepts interactive alias for mode" {
     defer tmp.cleanup();
 
     const parsed = try args.parse(&.{});
-    var cfg = try discover(std.testing.allocator, tmp.dir, parsed, .{
+    var cfg = try discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{
         .mode = "interactive",
     });
     defer cfg.deinit(std.testing.allocator);
@@ -759,7 +777,7 @@ test "config auto imports global settings from home" {
     defer std.testing.allocator.free(home_abs);
 
     const parsed = try args.parse(&.{});
-    var cfg = try discover(std.testing.allocator, tmp.dir, parsed, .{
+    var cfg = try discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{
         .home = home_abs,
     });
     defer cfg.deinit(std.testing.allocator);
@@ -801,7 +819,7 @@ test "config local auto file overrides global settings" {
     defer std.testing.allocator.free(home_abs);
 
     const parsed = try args.parse(&.{});
-    var cfg = try discover(std.testing.allocator, tmp.dir, parsed, .{
+    var cfg = try discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{
         .home = home_abs,
     });
     defer cfg.deinit(std.testing.allocator);
@@ -833,7 +851,7 @@ test "config policy ca_file overrides local config" {
     try tmp.dir.writeFile(.{ .sub_path = policy_rel_path, .data = raw });
 
     const parsed = try args.parse(&.{});
-    var cfg = try discover(std.testing.allocator, tmp.dir, parsed, .{});
+    var cfg = try discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{});
     defer cfg.deinit(std.testing.allocator);
 
     try std.testing.expect(cfg.ca_file != null);
@@ -855,7 +873,7 @@ test "config rejects ca_file config under policy lock" {
     try tmp.dir.writeFile(.{ .sub_path = policy_rel_path, .data = raw });
 
     const parsed = try args.parse(&.{});
-    try std.testing.expectError(error.PolicyLockedConfig, discover(std.testing.allocator, tmp.dir, parsed, .{}));
+    try std.testing.expectError(error.PolicyLockedConfig, discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{}));
 }
 
 test "config rejects explicit file override under policy lock" {
@@ -873,7 +891,7 @@ test "config rejects explicit file override under policy lock" {
     try tmp.dir.writeFile(.{ .sub_path = "custom.json", .data = "{\"model\":\"x\"}" });
 
     const parsed = try args.parse(&.{ "--config", "custom.json" });
-    try std.testing.expectError(error.PolicyLockedConfig, discover(std.testing.allocator, tmp.dir, parsed, .{}));
+    try std.testing.expectError(error.PolicyLockedConfig, discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{}));
 }
 
 test "config rejects no-config under policy lock" {
@@ -890,7 +908,7 @@ test "config rejects no-config under policy lock" {
     try tmp.dir.writeFile(.{ .sub_path = policy_rel_path, .data = raw });
 
     const parsed = try args.parse(&.{"--no-config"});
-    try std.testing.expectError(error.PolicyLockedConfig, discover(std.testing.allocator, tmp.dir, parsed, .{}));
+    try std.testing.expectError(error.PolicyLockedConfig, discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{}));
 }
 
 test "config rejects auto settings files under policy lock" {
@@ -908,7 +926,7 @@ test "config rejects auto settings files under policy lock" {
     try tmp.dir.writeFile(.{ .sub_path = policy_rel_path, .data = raw });
 
     const parsed = try args.parse(&.{});
-    try std.testing.expectError(error.PolicyLockedConfig, discover(std.testing.allocator, tmp.dir, parsed, .{}));
+    try std.testing.expectError(error.PolicyLockedConfig, discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{}));
 }
 
 test "config rejects env overrides under policy lock" {
@@ -925,7 +943,7 @@ test "config rejects env overrides under policy lock" {
     try tmp.dir.writeFile(.{ .sub_path = policy_rel_path, .data = raw });
 
     const parsed = try args.parse(&.{});
-    try std.testing.expectError(error.PolicyLockedEnv, discover(std.testing.allocator, tmp.dir, parsed, .{
+    try std.testing.expectError(error.PolicyLockedEnv, discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{
         .model = "env-model",
     }));
 }
@@ -944,7 +962,7 @@ test "config rejects cli overrides under policy lock" {
     try tmp.dir.writeFile(.{ .sub_path = policy_rel_path, .data = raw });
 
     const parsed = try args.parse(&.{ "--model", "cli-model" });
-    try std.testing.expectError(error.PolicyLockedCli, discover(std.testing.allocator, tmp.dir, parsed, .{}));
+    try std.testing.expectError(error.PolicyLockedCli, discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{}));
 }
 
 test "config rejects system prompt override under policy lock" {
@@ -961,7 +979,7 @@ test "config rejects system prompt override under policy lock" {
     try tmp.dir.writeFile(.{ .sub_path = policy_rel_path, .data = raw });
 
     const parsed = try args.parse(&.{ "--system-prompt", "sys" });
-    try std.testing.expectError(error.PolicyLockedSystemPrompt, discover(std.testing.allocator, tmp.dir, parsed, .{}));
+    try std.testing.expectError(error.PolicyLockedSystemPrompt, discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{}));
 }
 
 test "config loads enabled_models from --models flag" {
@@ -969,7 +987,7 @@ test "config loads enabled_models from --models flag" {
     defer tmp.cleanup();
 
     const parsed = try args.parse(&.{ "--models", "claude-opus-4-6,claude-haiku-4-5" });
-    var cfg = try discover(std.testing.allocator, tmp.dir, parsed, .{});
+    var cfg = try discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{});
     defer cfg.deinit(std.testing.allocator);
 
     try std.testing.expect(cfg.enabled_models != null);
@@ -986,7 +1004,7 @@ test "config loads enabled_models from file" {
     try writeAutoCfg(tmp.dir, "{\"models\":\"model-a, model-b, model-c\"}");
 
     const parsed = try args.parse(&.{});
-    var cfg = try discover(std.testing.allocator, tmp.dir, parsed, .{});
+    var cfg = try discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{});
     defer cfg.deinit(std.testing.allocator);
 
     try std.testing.expect(cfg.enabled_models != null);
@@ -1004,7 +1022,7 @@ test "config cli --models overrides file models" {
     try writeAutoCfg(tmp.dir, "{\"models\":\"file-model\"}");
 
     const parsed = try args.parse(&.{ "--models", "cli-model" });
-    var cfg = try discover(std.testing.allocator, tmp.dir, parsed, .{});
+    var cfg = try discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{});
     defer cfg.deinit(std.testing.allocator);
 
     try std.testing.expect(cfg.enabled_models != null);
@@ -1018,7 +1036,7 @@ test "config works with null HOME (env isolation)" {
 
     const parsed = try args.parse(&.{});
     // Explicitly pass null home to prove no $HOME dependency
-    var cfg = try discover(std.testing.allocator, tmp.dir, parsed, .{ .home = null });
+    var cfg = try discover(std.testing.allocator, std.testing.io, tmp.dir, parsed, .{ .home = null });
     defer cfg.deinit(std.testing.allocator);
 
     // Should produce valid defaults without touching filesystem HOME

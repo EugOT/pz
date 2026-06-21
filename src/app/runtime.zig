@@ -222,12 +222,12 @@ const RuntimePolicy = struct {
     alloc: std.mem.Allocator,
     resolved: core.policy.Resolved,
 
-    fn load(alloc: std.mem.Allocator, home: ?[]const u8) !RuntimePolicy {
-        const cwd = try std.process.getCwdAlloc(alloc);
+    fn load(alloc: std.mem.Allocator, io: std.Io, home: ?[]const u8) !RuntimePolicy {
+        const cwd = try std.process.currentPathAlloc(io, alloc);
         defer alloc.free(cwd);
         return .{
             .alloc = alloc,
-            .resolved = try core.policy.loadResolved(alloc, cwd, home),
+            .resolved = try core.policy.loadResolved(alloc, io, cwd, home),
         };
     }
 
@@ -1737,7 +1737,7 @@ fn execWithIoTuiHooks(
     defer if (has_native_rt) native_rt.deinit();
 
     const home = run_cmd.home;
-    var pol = try RuntimePolicy.load(alloc, home);
+    var pol = try RuntimePolicy.load(alloc, run_cmd.io, home);
     defer pol.deinit();
 
     // Durable audit sequence tracker: persists high-water mark so
@@ -2000,9 +2000,9 @@ fn runPrint(
     };
     var cmd_cache = core.loop.CmdCache.init(alloc);
     defer cmd_cache.deinit();
-    const approval_bind = try loadApprovalBindAlloc(alloc, home);
+    const approval_bind = try loadApprovalBindAlloc(alloc, run_cmd.io, home);
     defer approval_bind.deinit(alloc);
-    const approval_loc = try getApprovalLocAlloc(alloc);
+    const approval_loc = try getApprovalLocAlloc(alloc, run_cmd.io);
     defer freeApprovalLoc(alloc, approval_loc);
 
     _ = try core.loop.run(.{
@@ -2161,9 +2161,9 @@ fn runJson(
     const popts = run_cmd.thinking.toProviderOpts();
     var cmd_cache = core.loop.CmdCache.init(alloc);
     defer cmd_cache.deinit();
-    const approval_bind = try loadApprovalBindAlloc(alloc, home);
+    const approval_bind = try loadApprovalBindAlloc(alloc, run_cmd.io, home);
     defer approval_bind.deinit(alloc);
-    const approval_loc = try getApprovalLocAlloc(alloc);
+    const approval_loc = try getApprovalLocAlloc(alloc, run_cmd.io);
     defer freeApprovalLoc(alloc, approval_loc);
     const tctx = TurnCtx{
         .alloc = alloc,
@@ -2252,7 +2252,7 @@ fn runTui(
         break :blk ptr[0..m.len];
     } else &model_cycle;
 
-    const cwd_path = getProjectPath(alloc, home) catch "";
+    const cwd_path = getProjectPath(alloc, run_cmd.io, home) catch "";
     defer if (cwd_path.len > 0) alloc.free(cwd_path);
     const branch = getGitBranch(alloc) catch "";
     defer if (branch.len > 0) alloc.free(branch);
@@ -2303,9 +2303,9 @@ fn runTui(
 
     var cmd_cache = core.loop.CmdCache.init(alloc);
     defer cmd_cache.deinit();
-    const approval_bind = try loadApprovalBindAlloc(alloc, home);
+    const approval_bind = try loadApprovalBindAlloc(alloc, run_cmd.io, home);
     defer approval_bind.deinit(alloc);
-    const approval_loc = try getApprovalLocAlloc(alloc);
+    const approval_loc = try getApprovalLocAlloc(alloc, run_cmd.io);
     defer freeApprovalLoc(alloc, approval_loc);
     var bg_mgr = try bg.Manager.initWithOpts(alloc, .{
         .home = home,
@@ -2551,9 +2551,9 @@ fn runTui(
 
         var live_cmd_cache = core.loop.CmdCache.init(alloc);
         defer live_cmd_cache.deinit();
-        const live_approval_bind = try loadApprovalBindAlloc(alloc, home);
+        const live_approval_bind = try loadApprovalBindAlloc(alloc, run_cmd.io, home);
         defer live_approval_bind.deinit(alloc);
-        const live_approval_loc = try getApprovalLocAlloc(alloc);
+        const live_approval_loc = try getApprovalLocAlloc(alloc, run_cmd.io);
         defer freeApprovalLoc(alloc, live_approval_loc);
         var live_tctx = TurnCtx{
             .alloc = alloc,
@@ -3406,9 +3406,9 @@ fn runRpc(
     const popts = run_cmd.thinking.toProviderOpts();
     var cmd_cache = core.loop.CmdCache.init(alloc);
     defer cmd_cache.deinit();
-    const approval_bind = try loadApprovalBindAlloc(alloc, home);
+    const approval_bind = try loadApprovalBindAlloc(alloc, run_cmd.io, home);
     defer approval_bind.deinit(alloc);
-    const approval_loc = try getApprovalLocAlloc(alloc);
+    const approval_loc = try getApprovalLocAlloc(alloc, run_cmd.io);
     defer freeApprovalLoc(alloc, approval_loc);
     const tctx = TurnCtx{
         .alloc = alloc,
@@ -5859,14 +5859,14 @@ fn resolveSessionPlan(alloc: std.mem.Allocator, run_cmd: cli.Run) !core.session.
     };
 }
 
-fn getApprovalLocAlloc(alloc: std.mem.Allocator) !core.loop.CmdCache.Loc {
+fn getApprovalLocAlloc(alloc: std.mem.Allocator, io: std.Io) !core.loop.CmdCache.Loc {
     if (try runCmdTrimAlloc(alloc, &.{ "jj", "root" }, 4096)) |root| {
         return .{ .repo_root = root };
     }
     if (try runCmdTrimAlloc(alloc, &.{ "git", "rev-parse", "--show-toplevel" }, 4096)) |root| {
         return .{ .repo_root = root };
     }
-    return .{ .cwd = try std.fs.cwd().realpathAlloc(alloc, ".") };
+    return .{ .cwd = try std.process.currentPathAlloc(io, alloc) };
 }
 
 fn freeApprovalLoc(alloc: std.mem.Allocator, loc: core.loop.CmdCache.Loc) void {
@@ -5876,14 +5876,14 @@ fn freeApprovalLoc(alloc: std.mem.Allocator, loc: core.loop.CmdCache.Loc) void {
     }
 }
 
-fn loadApprovalBindAlloc(alloc: std.mem.Allocator, home: ?[]const u8) !core.policy.ApprovalBind {
-    const cwd = try std.fs.cwd().realpathAlloc(alloc, ".");
+fn loadApprovalBindAlloc(alloc: std.mem.Allocator, io: std.Io, home: ?[]const u8) !core.policy.ApprovalBind {
+    const cwd = try std.process.currentPathAlloc(io, alloc);
     defer alloc.free(cwd);
-    return core.policy.loadApprovalBind(alloc, cwd, home);
+    return core.policy.loadApprovalBind(alloc, io, cwd, home);
 }
 
-fn getProjectPath(alloc: std.mem.Allocator, home: ?[]const u8) ![]u8 {
-    const loc = try getApprovalLocAlloc(alloc);
+fn getProjectPath(alloc: std.mem.Allocator, io: std.Io, home: ?[]const u8) ![]u8 {
+    const loc = try getApprovalLocAlloc(alloc, io);
     defer freeApprovalLoc(alloc, loc);
     switch (loc) {
         .cwd => |cwd| return shortenHomePath(alloc, cwd, home),
@@ -7020,7 +7020,7 @@ fn pasteImage(alloc: std.mem.Allocator, ui: *tui_harness.Ui, tmp_dir: []const u8
     }
     // macOS: check clipboard for image via osascript
     const argv = [_][]const u8{
-        "/usr/bin/osascript",                                                                                            "-e",
+        "/usr/bin/osascript", "-e",
         "try\nset theType to (clipboard info for «class PNGf»)\nreturn \"image\"\non error\nreturn \"none\"\nend try",
     };
     const result = std.process.Child.run(.{
@@ -8592,7 +8592,7 @@ test "runtime blocks tool dispatch under verified policy" {
     defer guard.deinit();
     const root_abs = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
     defer std.testing.allocator.free(root_abs);
-    var pol = try RuntimePolicy.load(std.testing.allocator, null);
+    var pol = try RuntimePolicy.load(std.testing.allocator, std.testing.io, null);
     defer pol.deinit();
     const sess_abs = try tmp.dir.realpathAlloc(std.testing.allocator, "sess");
     defer std.testing.allocator.free(sess_abs);
@@ -8850,7 +8850,7 @@ test "subagent stub inherits effective policy hash" {
     const root_abs = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
     defer std.testing.allocator.free(root_abs);
 
-    var pol = try RuntimePolicy.load(std.testing.allocator, null);
+    var pol = try RuntimePolicy.load(std.testing.allocator, std.testing.io, null);
     defer pol.deinit();
 
     var stub = try initSubagentStub(&pol, "agent-child");
@@ -8880,7 +8880,7 @@ test "subagent spawn fails closed under verified policy" {
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
 
-    var pol = try RuntimePolicy.load(std.testing.allocator, null);
+    var pol = try RuntimePolicy.load(std.testing.allocator, std.testing.io, null);
     defer pol.deinit();
 
     try std.testing.expectError(error.PolicyDenied, initSubagentStub(&pol, "blocked"));
@@ -9085,7 +9085,7 @@ test "runtime tui overflow retries once with injected live stdin" {
     };
     var provider_impl = RetryProvider{ .alloc = std.testing.allocator };
 
-    var pol = try RuntimePolicy.load(std.testing.allocator, null);
+    var pol = try RuntimePolicy.load(std.testing.allocator, std.testing.io, null);
     defer pol.deinit();
     var tools_rt = core.tools.builtin.Runtime.init(.{
         .alloc = std.testing.allocator,
@@ -9969,7 +9969,7 @@ test "discoverSkills returns skill metadata with source" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(std.testing.allocator, null);
+    var pol = try RuntimePolicy.load(std.testing.allocator, std.testing.io, null);
     defer pol.deinit();
 
     const skills = try discoverSkills(std.testing.allocator, null);
@@ -10001,7 +10001,7 @@ test "handleSlashCommand falls through for user-invocable skills" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(std.testing.allocator, null);
+    var pol = try RuntimePolicy.load(std.testing.allocator, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try std.testing.allocator.dupe(u8, "sid");
@@ -10065,7 +10065,7 @@ test "handleSlashCommand blocks non-user-invocable skills" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(std.testing.allocator, null);
+    var pol = try RuntimePolicy.load(std.testing.allocator, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try std.testing.allocator.dupe(u8, "sid");
@@ -10116,7 +10116,7 @@ test "TurnCtx.run binds approval context for destructive tools" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(std.testing.allocator, null);
+    var pol = try RuntimePolicy.load(std.testing.allocator, std.testing.io, null);
     defer pol.deinit();
 
     const cwd = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
@@ -10257,7 +10257,7 @@ test "handleSlashCommand blocks builtins under verified policy" {
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
 
-    var pol = try RuntimePolicy.load(std.testing.allocator, null);
+    var pol = try RuntimePolicy.load(std.testing.allocator, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try std.testing.allocator.dupe(u8, "sid");
@@ -10329,7 +10329,7 @@ test "handleSlashCommand export share and upgrade emit audited redacted records"
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
 
-    var pol = try RuntimePolicy.load(std.testing.allocator, null);
+    var pol = try RuntimePolicy.load(std.testing.allocator, std.testing.io, null);
     defer pol.deinit();
 
     const root_abs = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
@@ -13932,7 +13932,7 @@ test "UX6: /new creates clean session with new sid" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "old-session");
@@ -13970,7 +13970,7 @@ test "UX6: /name persists session title" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "100");
@@ -14002,7 +14002,7 @@ test "UX6: /name without arg shows usage" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "s");
@@ -14034,7 +14034,7 @@ test "UX6: /resume with no arg returns select_session" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "s");
@@ -14076,7 +14076,7 @@ test "UX6: /resume with sid switches to that session" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "100");
@@ -14109,7 +14109,7 @@ test "UX6: /fork with no arg returns select_fork" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "s");
@@ -14150,7 +14150,7 @@ test "UX6: /fork with sid copies session" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "100");
@@ -14184,7 +14184,7 @@ test "UX6: /compact on disabled session shows notice" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "s");
@@ -14217,7 +14217,7 @@ test "UX6: /export on disabled session shows error" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "s");
@@ -14260,7 +14260,7 @@ test "UX6: /export writes file for valid session" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "400");
@@ -14294,7 +14294,7 @@ test "UX7: /login with no arg returns select_login overlay" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "s");
@@ -14325,7 +14325,7 @@ test "UX7: /login unknown provider shows error" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "s");
@@ -14357,7 +14357,7 @@ test "UX7: /logout with unknown provider shows error" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "s");
@@ -14389,7 +14389,7 @@ test "UX7: /model with arg changes active model" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "s");
@@ -14422,7 +14422,7 @@ test "UX7: /model with no arg returns select_model" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "s");
@@ -14462,7 +14462,7 @@ test "UX6: /share calls share_gist and prints url" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     const sess_abs = try tmp.dir.realpathAlloc(alloc, "sess");
@@ -14514,7 +14514,7 @@ test "UX6: /resume failure leaves prior sid intact" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "100");
@@ -14547,7 +14547,7 @@ test "UX7: /provider with arg switches active provider" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "s");
@@ -14928,7 +14928,7 @@ test "UX3 /session returns session info" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "test-sid");
@@ -14962,7 +14962,7 @@ test "UX3 /changelog returns changelog text" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "s");
@@ -14994,7 +14994,7 @@ test "UX3 /copy returns copy action" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "s");
@@ -15025,7 +15025,7 @@ test "UX3 /quit returns quit action" {
     defer root.close();
     var guard = try path_guard.CwdGuard.enter(root);
     defer guard.deinit();
-    var pol = try RuntimePolicy.load(alloc, null);
+    var pol = try RuntimePolicy.load(alloc, std.testing.io, null);
     defer pol.deinit();
 
     var sid = try alloc.dupe(u8, "s");

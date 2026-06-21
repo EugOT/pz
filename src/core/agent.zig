@@ -796,11 +796,10 @@ pub fn encodeAlloc(alloc: std.mem.Allocator, frame: Frame) error{OutOfMemory}![]
 pub fn encodeLineAlloc(alloc: std.mem.Allocator, frame: Frame) ![]u8 {
     var buf: std.ArrayListUnmanaged(u8) = .empty;
     errdefer buf.deinit(alloc);
-    const w = buf.writer(alloc);
     const raw = try encodeAlloc(alloc, frame);
     defer alloc.free(raw);
-    try w.writeAll(raw);
-    try w.writeByte('\n');
+    try buf.appendSlice(alloc, raw);
+    try buf.append(alloc, '\n');
     return try buf.toOwnedSlice(alloc);
 }
 
