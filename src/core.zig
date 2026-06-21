@@ -4,6 +4,7 @@ pub const tools = @import("core/tools.zig");
 pub const providers = @import("core/providers.zig");
 pub const loop = @import("core/loop.zig");
 pub const context = @import("core/context.zig");
+pub const resource = @import("core/resource.zig");
 pub const policy = @import("core/policy.zig");
 pub const shell = @import("core/shell.zig");
 pub const lru = @import("core/lru.zig");

@@ -6652,6 +6652,30 @@ fn isPathLike(raw: []const u8) bool {
 }
 
 fn buildSystemPrompt(alloc: std.mem.Allocator, run_cmd: cli.Run, home: ?[]const u8) !?[]u8 {
+    const base = try buildBaseSystemPrompt(alloc, run_cmd, home);
+    errdefer if (base) |b| alloc.free(b);
+
+    // EXT-WIRE: merge enabled ~/.pz/prompts/*/PROMPT.md (priority-ordered) into
+    // the system message, after the base prompt/context. Plugins are a hard
+    // off-switch: when disabled, the resource prompt layer is not loaded.
+    if (!run_cmd.cfg.plugins_allowed) return base;
+    // `discoverAndRead` returns an empty list (not an error) when ~/.pz is
+    // absent, so a plain `try` is the no-resources-friendly path.
+    const resources = try core.resource.discoverAndRead(alloc, home);
+    defer core.resource.freeResources(alloc, resources);
+
+    const prompts = try core.resource.mergePromptsAlloc(alloc, resources);
+    defer alloc.free(prompts);
+    if (prompts.len == 0) return base;
+
+    if (base) |b| {
+        defer alloc.free(b);
+        return try std.fmt.allocPrint(alloc, "{s}\n\n{s}", .{ b, prompts });
+    }
+    return try alloc.dupe(u8, prompts);
+}
+
+fn buildBaseSystemPrompt(alloc: std.mem.Allocator, run_cmd: cli.Run, home: ?[]const u8) !?[]u8 {
     if (run_cmd.cfg.policy_lock.system_prompt and
         (run_cmd.system_prompt != null or run_cmd.append_system_prompt != null))
     {
