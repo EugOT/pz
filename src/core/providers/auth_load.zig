@@ -21,7 +21,6 @@ pub const providerName = auth.providerName;
 // ── Environment variable helpers ──────────────────────────────────────
 
 const oauth_no_expiry: i64 = std.math.maxInt(i64);
-const anthropic_oauth_env = "ANTHROPIC_OAUTH_TOKEN";
 const anthropic_api_key_env = "ANTHROPIC_API_KEY";
 const openai_api_key_env = "OPENAI_API_KEY";
 const auth_file_limit = 1024 * 1024;
@@ -69,15 +68,10 @@ fn openAuthDir(dir_path: []const u8, options: Dir.OpenOptions) !Dir {
 }
 
 fn providerEnvAuth(ar: std.mem.Allocator, provider: Provider) error{ OutOfMemory, Unexpected }!EnvAuth {
+    _ = ar;
     return switch (provider) {
-        .anthropic => .{
-            .oauth = try readEnv(ar, anthropic_oauth_env),
-            .api_key = try readEnv(ar, anthropic_api_key_env),
-        },
-        .openai => .{
-            .oauth = null,
-            .api_key = try readEnv(ar, openai_api_key_env),
-        },
+        .anthropic => .{},
+        .openai => .{},
         .google => .{},
     };
 }

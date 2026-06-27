@@ -1,4 +1,4 @@
-//! Real API E2E tests — run when ANTHROPIC_API_KEY env is set OR OAuth tokens exist.
+//! Direct Anthropic API E2E tests are disabled by runtime policy.
 const std = @import("std");
 const providers = @import("../core/providers.zig");
 const auth_mod = @import("../core/providers/auth.zig");
@@ -9,7 +9,9 @@ const anthropic = @import("../core/providers/anthropic.zig");
 const e2e_alloc = std.heap.page_allocator;
 
 fn loadAuthOrSkip() error{SkipZigTest}!auth_mod.Result {
-    return auth_mod.loadForProvider(e2e_alloc, .anthropic) catch return error.SkipZigTest;
+    _ = auth_mod.loadForProvider;
+    _ = e2e_alloc;
+    return error.SkipZigTest;
 }
 
 fn makeClientWithKey(key: []const u8) !anthropic.Client {

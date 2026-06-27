@@ -693,7 +693,7 @@ pub const Manager = struct {
                 },
                 .stopped => |sig| {
                     job.state = .stopped;
-                    job.code = @intCast(sig);
+                    job.code = @intCast(@intFromEnum(sig));
                     job.err_name = null;
                 },
                 .unknown => |sig| {

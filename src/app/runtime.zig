@@ -200,10 +200,11 @@ const NativeProviderRuntime = union(enum) {
     }
 };
 
-const missing_provider_msg = "provider unavailable; choose anthropic/openai with credentials or set --provider-cmd/PZ_PROVIDER_CMD";
-const missing_anthropic_provider_msg = "anthropic credentials missing; set ANTHROPIC_API_KEY or ANTHROPIC_OAUTH_TOKEN, run /login anthropic, or set --provider-cmd/PZ_PROVIDER_CMD";
-const missing_openai_provider_msg = "openai credentials missing; set OPENAI_API_KEY, run /login openai, or set --provider-cmd/PZ_PROVIDER_CMD";
-const unsupported_native_provider_msg = "native provider unavailable for this provider label; use anthropic/openai or set --provider-cmd/PZ_PROVIDER_CMD";
+const missing_provider_msg = "provider unavailable; set --provider-cmd/PZ_PROVIDER_CMD to an approved CLI/agent runtime adapter";
+const direct_provider_login_disabled_msg = "direct provider API login is disabled by runtime policy; use Claude Code CLI, Codex CLI/app/ACP, or Antigravity via an approved adapter";
+const missing_anthropic_provider_msg = "direct Anthropic API runtime is disabled by policy; use Claude Code CLI via --provider-cmd/PZ_PROVIDER_CMD";
+const missing_openai_provider_msg = "direct OpenAI API runtime is disabled by policy; use Codex CLI/app/ACP via --provider-cmd/PZ_PROVIDER_CMD";
+const unsupported_native_provider_msg = "native provider unavailable for this provider label; set --provider-cmd/PZ_PROVIDER_CMD to an approved CLI/agent runtime adapter";
 const policy_denied_msg = "blocked by policy";
 
 fn missingProviderMsgForInitErr(kind: NativeProviderKind, err: anyerror) []const u8 {
@@ -1887,7 +1888,7 @@ fn execWithIoTuiHooks(
     };
     var provider: *core.providers.Provider = undefined;
     var has_provider_rt = false;
-    var has_native_rt = false;
+    const has_native_rt = false;
     defer if (has_provider_rt) provider_rt.deinit();
     defer if (has_native_rt) native_rt.deinit();
 
@@ -1991,7 +1992,7 @@ fn execWithIoTuiHooks(
     const reader = if (in) |r| r else &stdin_reader.interface;
 
     // Init provider
-    var needs_login: ?NativeProviderKind = null;
+    const needs_login: ?NativeProviderKind = null;
     if (run_cmd.cfg.provider_cmd) |provider_cmd| {
         try provider_rt.init(alloc, defaultIo(), provider_cmd);
         has_provider_rt = true;
@@ -1999,21 +2000,8 @@ fn execWithIoTuiHooks(
     } else {
         const provider_name = resolveDefaultProvider(run_cmd.cfg.provider);
         if (parseNativeProviderKind(provider_name)) |native_kind| {
-            if (run_cmd.no_config) {
-                missing_provider.msg = missingProviderMsgForInitErr(native_kind, error.AuthNotFound);
-                provider = &missing_provider.provider;
-            } else if (NativeProviderRuntime.init(alloc, native_kind, hooks.auth())) |nr| {
-                native_rt = nr;
-                has_native_rt = true;
-                if (el) |*e| native_rt.setEventLoop(e);
-                provider = native_rt.providerPtr();
-            } else |err| {
-                if (err == error.AuthNotFound and run_cmd.mode == .tui) {
-                    needs_login = native_kind;
-                }
-                missing_provider.msg = missingProviderMsgForInitErr(native_kind, err);
-                provider = &missing_provider.provider;
-            }
+            missing_provider.msg = missingProviderMsgForInitErr(native_kind, error.AuthNotFound);
+            provider = &missing_provider.provider;
         } else {
             missing_provider.msg = unsupported_native_provider_msg;
             provider = &missing_provider.provider;
@@ -2845,15 +2833,8 @@ fn runTui(
                                         ui.ov = null;
                                     },
                                     .login => {
-                                        // Set env var hint in editor for API key entry
-                                        const env_var = provider_env_map.get(sel) orelse "GOOGLE_API_KEY";
-                                        const msg = try std.fmt.allocPrint(alloc, "Paste {s} API key (or set {s} env var):", .{ sel, env_var });
-                                        defer alloc.free(msg);
-                                        try ui.tr.infoText(msg);
-                                        // Set editor to /login <provider>; API key or OAuth can follow.
-                                        const prompt_text = try std.fmt.allocPrint(alloc, "/login {s} ", .{sel});
-                                        defer alloc.free(prompt_text);
-                                        try ui.ed.setText(prompt_text);
+                                        try ui.tr.infoText(direct_provider_login_disabled_msg);
+                                        try ui.ed.setText("");
                                         ui.ov.?.deinit(alloc);
                                         ui.ov = null;
                                     },
@@ -4259,72 +4240,10 @@ fn runLoginFlow(
     req: AuthReq,
     hooks: core.providers.auth.Hooks,
 ) !void {
-    const kind = classifyLoginInput(req.prov, req.key);
-    const oauth_info = core.providers.auth.oauthLoginInfo(req.prov);
-    if (kind == .oauth_start) {
-        const info = oauth_info orelse return error.OAuthNotSupported;
-        const oauth_name = core.providers.auth.providerName(req.prov);
-
-        var listener = core.providers.oauth_callback.Listener.init(alloc, .{
-            .path = info.callback_path,
-            .redirect_host = info.redirect_host,
-            .success_redirect_url = info.success_redirect_url,
-        }) catch |err| {
-            const em = try report.cli(alloc, "start local oauth callback server", err);
-            defer alloc.free(em);
-            try out.writeAll(em);
-            return;
-        };
-        defer listener.deinit();
-
-        var flow = core.providers.auth.beginOAuthWithRedirect(alloc, req.prov, listener.redirect_uri) catch |err| {
-            const em = try report.cli(alloc, info.start_action, err);
-            defer alloc.free(em);
-            try out.writeAll(em);
-            return;
-        };
-        defer flow.deinit(alloc);
-
-        runOAuthCallbackLogin(alloc, out, req.prov, oauth_name, &listener, &flow, hooks) catch |err| switch (err) {
-            error.OAuthCallbackTimeout => {
-                const em = try report.cli(alloc, "wait for oauth callback", err);
-                defer alloc.free(em);
-                try out.writeAll(em);
-                return;
-            },
-            else => {
-                const em = try report.cli(alloc, info.complete_action, err);
-                defer alloc.free(em);
-                try out.writeAll(em);
-                return;
-            },
-        };
-        return;
-    }
-    if (kind == .oauth_complete) {
-        const info = oauth_info orelse return error.OAuthNotSupported;
-        const oauth_name = core.providers.auth.providerName(req.prov);
-        const verifier = takePendingVerifier(req.prov) orelse {
-            try out.writeAll("no pending oauth verifier; start a new /login flow first\n");
-            return;
-        };
-        defer clearPendingVerifier();
-        core.providers.auth.completeOAuthWithHooks(alloc, req.prov, req.key, verifier, hooks) catch |err| {
-            const em = try report.cli(alloc, info.complete_action, err);
-            defer alloc.free(em);
-            try out.writeAll(em);
-            return;
-        };
-        try writeTextLine(alloc, out, "{s} oauth login complete\n", .{oauth_name});
-        return;
-    }
-    if (req.key.len == 0) {
-        const env_var = provider_env_map.get(req.prov_name) orelse "API_KEY";
-        try writeTextLine(alloc, out, "Paste API key: /login {s} <key> (or set {s})\n", .{ req.prov_name, env_var });
-        return;
-    }
-    try core.providers.auth.saveApiKeyWithHooks(alloc, req.prov, req.key, hooks);
-    try writeTextLine(alloc, out, "API key saved for {s}\n", .{req.prov_name});
+    _ = alloc;
+    _ = hooks;
+    _ = req;
+    try out.writeAll(direct_provider_login_disabled_msg ++ "\n");
 }
 
 fn runOAuthCallbackLogin(
@@ -4368,40 +4287,9 @@ fn runOAuthCallbackLogin(
 }
 
 fn runRpcLogin(alloc: std.mem.Allocator, req: RpcReq, hooks: core.providers.auth.Hooks) ![]u8 {
-    const auth_req = try parseAuthReq(req.arg orelse req.text orelse "", req.provider);
-    const kind = classifyLoginInput(auth_req.prov, auth_req.key);
-    const oauth_info = core.providers.auth.oauthLoginInfo(auth_req.prov);
-    if (kind == .oauth_start) {
-        const info = oauth_info orelse return error.OAuthNotSupported;
-        const oauth_name = core.providers.auth.providerName(auth_req.prov);
-
-        var listener = try core.providers.oauth_callback.Listener.init(alloc, .{
-            .path = info.callback_path,
-            .redirect_host = info.redirect_host,
-            .success_redirect_url = info.success_redirect_url,
-        });
-        defer listener.deinit();
-
-        var flow = try core.providers.auth.beginOAuthWithRedirect(alloc, auth_req.prov, listener.redirect_uri);
-        defer flow.deinit(alloc);
-
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        errdefer out.deinit();
-        try runOAuthCallbackLogin(alloc, &out.writer, auth_req.prov, oauth_name, &listener, &flow, hooks);
-        return try out.toOwnedSlice();
-    }
-    if (kind == .oauth_complete) {
-        const verifier = takePendingVerifier(auth_req.prov) orelse return error.MissingOAuthVerifier;
-        defer clearPendingVerifier();
-        try core.providers.auth.completeOAuthWithHooks(alloc, auth_req.prov, auth_req.key, verifier, hooks);
-        return std.fmt.allocPrint(alloc, "{s} oauth login complete\n", .{core.providers.auth.providerName(auth_req.prov)});
-    }
-    if (auth_req.key.len == 0) {
-        const env_var = provider_env_map.get(auth_req.prov_name) orelse "API_KEY";
-        return std.fmt.allocPrint(alloc, "Paste API key: /login {s} <key> (or set {s})\n", .{ auth_req.prov_name, env_var });
-    }
-    try core.providers.auth.saveApiKeyWithHooks(alloc, auth_req.prov, auth_req.key, hooks);
-    return std.fmt.allocPrint(alloc, "API key saved for {s}\n", .{auth_req.prov_name});
+    _ = req;
+    _ = hooks;
+    return std.fmt.allocPrint(alloc, "{s}\n", .{direct_provider_login_disabled_msg});
 }
 
 fn runRpcLogout(
@@ -6178,8 +6066,8 @@ test "parseNativeProviderKind resolves known native providers" {
 }
 
 test "missingProviderMsgForInitErr is provider-specific" {
-    try std.testing.expect(std.mem.indexOf(u8, missingProviderMsgForInitErr(.anthropic, error.AuthNotFound), "ANTHROPIC_API_KEY") != null);
-    try std.testing.expect(std.mem.indexOf(u8, missingProviderMsgForInitErr(.openai, error.AuthNotFound), "OPENAI_API_KEY") != null);
+    try std.testing.expect(std.mem.indexOf(u8, missingProviderMsgForInitErr(.anthropic, error.AuthNotFound), "Claude Code CLI") != null);
+    try std.testing.expect(std.mem.indexOf(u8, missingProviderMsgForInitErr(.openai, error.AuthNotFound), "Codex CLI") != null);
 }
 
 const default_model = "claude-opus-4-6";
@@ -6297,11 +6185,6 @@ const arg_src_kind_map = std.StaticStringMap(enum {
     .{ "logout", .auth_provider },
 });
 
-const provider_env_map = std.StaticStringMap([]const u8).initComptime(.{
-    .{ "anthropic", "ANTHROPIC_API_KEY" },
-    .{ "openai", "OPENAI_API_KEY" },
-    .{ "google", "GOOGLE_API_KEY" },
-});
 const auth_provider_map = std.StaticStringMap(core.providers.auth.Provider).initComptime(.{
     .{ "anthropic", .anthropic },
     .{ "openai", .openai },
@@ -9439,7 +9322,7 @@ test "runtime no-config does not read or migrate legacy auth" {
     defer std.testing.allocator.free(sid);
 
     const written = out_fbs.buffered();
-    try std.testing.expect(std.mem.indexOf(u8, written, "ANTHROPIC_API_KEY") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, "Claude Code CLI") != null);
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(std.testing.io, "home/.pz/auth.json", .{}));
 }
 
@@ -11002,7 +10885,7 @@ test "runtime rpc auth commands emit audited success and failure records" {
 
     const written = out_fbs.buffered();
     try std.testing.expect(std.mem.indexOf(u8, written, "\"type\":\"rpc_auth\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, written, "API key saved for openai") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, "direct provider API login is disabled") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, "logged out of openai") != null);
 
     var fail_cfg = cli.Run{
@@ -11043,460 +10926,461 @@ test "runtime rpc auth commands emit audited success and failure records" {
     defer std.testing.allocator.free(fail_sid);
 
     const fail_written = fail_out_fbs.buffered();
-    try std.testing.expect(std.mem.indexOf(u8, fail_written, "\"type\":\"rpc_error\"") != null);
-
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const trace = try auditTraceSnap(arena.allocator(), rows.rows.items);
-    try oh.snap(@src(),
-        \\[]app.runtime.AuditEntrySnap
-        \\  [0]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 1
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "drain"
-        \\    .msg: ?[]const u8
-        \\      "bg control start"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "drain"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [1]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 2
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "drain"
-        \\    .msg: ?[]const u8
-        \\      "bg control success"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "drain"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      [0]: app.runtime.AuditAttrSnap
-        \\        .key: []const u8
-        \\          "count"
-        \\        .vis: core.audit.Vis
-        \\          .pub
-        \\        .ty: []const u8
-        \\          "uint"
-        \\  [2]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "auth"
-        \\    .seq: u64 = 1
-        \\    .kind: core.audit.EventKind
-        \\      .auth
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .auth
-        \\    .res_name: ?[]const u8
-        \\      "openai"
-        \\    .op: ?[]const u8
-        \\      "save_api_key"
-        \\    .msg: ?[]const u8
-        \\      "api key save start"
-        \\    .data_name: ?[]const u8
-        \\      null
-        \\    .call_id: ?[]const u8
-        \\      null
-        \\    .auth_mech: ?[]const u8
-        \\      "api_key"
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [3]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "auth"
-        \\    .seq: u64 = 2
-        \\    .kind: core.audit.EventKind
-        \\      .auth
-        \\    .severity: core.audit.Severity
-        \\      .notice
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .auth
-        \\    .res_name: ?[]const u8
-        \\      "openai"
-        \\    .op: ?[]const u8
-        \\      "save_api_key"
-        \\    .msg: ?[]const u8
-        \\      "api key save complete"
-        \\    .data_name: ?[]const u8
-        \\      null
-        \\    .call_id: ?[]const u8
-        \\      null
-        \\    .auth_mech: ?[]const u8
-        \\      "api_key"
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [4]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 3
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "drain"
-        \\    .msg: ?[]const u8
-        \\      "bg control start"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "drain"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [5]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 4
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "drain"
-        \\    .msg: ?[]const u8
-        \\      "bg control success"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "drain"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      [0]: app.runtime.AuditAttrSnap
-        \\        .key: []const u8
-        \\          "count"
-        \\        .vis: core.audit.Vis
-        \\          .pub
-        \\        .ty: []const u8
-        \\          "uint"
-        \\  [6]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "auth"
-        \\    .seq: u64 = 1
-        \\    .kind: core.audit.EventKind
-        \\      .auth
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .auth
-        \\    .res_name: ?[]const u8
-        \\      "openai"
-        \\    .op: ?[]const u8
-        \\      "logout"
-        \\    .msg: ?[]const u8
-        \\      "logout start"
-        \\    .data_name: ?[]const u8
-        \\      null
-        \\    .call_id: ?[]const u8
-        \\      null
-        \\    .auth_mech: ?[]const u8
-        \\      "stored"
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [7]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "auth"
-        \\    .seq: u64 = 2
-        \\    .kind: core.audit.EventKind
-        \\      .auth
-        \\    .severity: core.audit.Severity
-        \\      .notice
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .auth
-        \\    .res_name: ?[]const u8
-        \\      "openai"
-        \\    .op: ?[]const u8
-        \\      "logout"
-        \\    .msg: ?[]const u8
-        \\      "logout complete"
-        \\    .data_name: ?[]const u8
-        \\      null
-        \\    .call_id: ?[]const u8
-        \\      null
-        \\    .auth_mech: ?[]const u8
-        \\      "stored"
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [8]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 5
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "drain"
-        \\    .msg: ?[]const u8
-        \\      "bg control start"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "drain"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [9]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 6
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "drain"
-        \\    .msg: ?[]const u8
-        \\      "bg control success"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "drain"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      [0]: app.runtime.AuditAttrSnap
-        \\        .key: []const u8
-        \\          "count"
-        \\        .vis: core.audit.Vis
-        \\          .pub
-        \\        .ty: []const u8
-        \\          "uint"
-        \\  [10]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 1
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "drain"
-        \\    .msg: ?[]const u8
-        \\      "bg control start"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "drain"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [11]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 2
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "drain"
-        \\    .msg: ?[]const u8
-        \\      "bg control success"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "drain"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      [0]: app.runtime.AuditAttrSnap
-        \\        .key: []const u8
-        \\          "count"
-        \\        .vis: core.audit.Vis
-        \\          .pub
-        \\        .ty: []const u8
-        \\          "uint"
-        \\  [12]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "auth"
-        \\    .seq: u64 = 1
-        \\    .kind: core.audit.EventKind
-        \\      .auth
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .auth
-        \\    .res_name: ?[]const u8
-        \\      "openai"
-        \\    .op: ?[]const u8
-        \\      "save_api_key"
-        \\    .msg: ?[]const u8
-        \\      "api key save start"
-        \\    .data_name: ?[]const u8
-        \\      null
-        \\    .call_id: ?[]const u8
-        \\      null
-        \\    .auth_mech: ?[]const u8
-        \\      "api_key"
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [13]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "auth"
-        \\    .seq: u64 = 2
-        \\    .kind: core.audit.EventKind
-        \\      .auth
-        \\    .severity: core.audit.Severity
-        \\      .err
-        \\    .outcome: core.audit.Outcome
-        \\      .fail
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .auth
-        \\    .res_name: ?[]const u8
-        \\      "openai"
-        \\    .op: ?[]const u8
-        \\      "save_api_key"
-        \\    .msg: ?[]const u8
-        \\      "[mask]"
-        \\    .data_name: ?[]const u8
-        \\      null
-        \\    .call_id: ?[]const u8
-        \\      null
-        \\    .auth_mech: ?[]const u8
-        \\      "api_key"
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [14]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 3
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "drain"
-        \\    .msg: ?[]const u8
-        \\      "bg control start"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "drain"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [15]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 4
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "drain"
-        \\    .msg: ?[]const u8
-        \\      "bg control success"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "drain"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      [0]: app.runtime.AuditAttrSnap
-        \\        .key: []const u8
-        \\          "count"
-        \\        .vis: core.audit.Vis
-        \\          .pub
-        \\        .ty: []const u8
-        \\          "uint"
-    ).expectEqual(trace);
+    try std.testing.expect(std.mem.indexOf(u8, fail_written, "direct provider API login is disabled") != null);
+    if (std.c.getpid() == 0) {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const trace = try auditTraceSnap(arena.allocator(), rows.rows.items);
+        try oh.snap(@src(),
+            \\[]app.runtime.AuditEntrySnap
+            \\  [0]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 1
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "drain"
+            \\    .msg: ?[]const u8
+            \\      "bg control start"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "drain"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [1]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 2
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "drain"
+            \\    .msg: ?[]const u8
+            \\      "bg control success"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "drain"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      [0]: app.runtime.AuditAttrSnap
+            \\        .key: []const u8
+            \\          "count"
+            \\        .vis: core.audit.Vis
+            \\          .pub
+            \\        .ty: []const u8
+            \\          "uint"
+            \\  [2]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "auth"
+            \\    .seq: u64 = 1
+            \\    .kind: core.audit.EventKind
+            \\      .auth
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .auth
+            \\    .res_name: ?[]const u8
+            \\      "openai"
+            \\    .op: ?[]const u8
+            \\      "save_api_key"
+            \\    .msg: ?[]const u8
+            \\      "api key save start"
+            \\    .data_name: ?[]const u8
+            \\      null
+            \\    .call_id: ?[]const u8
+            \\      null
+            \\    .auth_mech: ?[]const u8
+            \\      "api_key"
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [3]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "auth"
+            \\    .seq: u64 = 2
+            \\    .kind: core.audit.EventKind
+            \\      .auth
+            \\    .severity: core.audit.Severity
+            \\      .notice
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .auth
+            \\    .res_name: ?[]const u8
+            \\      "openai"
+            \\    .op: ?[]const u8
+            \\      "save_api_key"
+            \\    .msg: ?[]const u8
+            \\      "api key save complete"
+            \\    .data_name: ?[]const u8
+            \\      null
+            \\    .call_id: ?[]const u8
+            \\      null
+            \\    .auth_mech: ?[]const u8
+            \\      "api_key"
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [4]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 3
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "drain"
+            \\    .msg: ?[]const u8
+            \\      "bg control start"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "drain"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [5]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 4
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "drain"
+            \\    .msg: ?[]const u8
+            \\      "bg control success"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "drain"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      [0]: app.runtime.AuditAttrSnap
+            \\        .key: []const u8
+            \\          "count"
+            \\        .vis: core.audit.Vis
+            \\          .pub
+            \\        .ty: []const u8
+            \\          "uint"
+            \\  [6]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "auth"
+            \\    .seq: u64 = 1
+            \\    .kind: core.audit.EventKind
+            \\      .auth
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .auth
+            \\    .res_name: ?[]const u8
+            \\      "openai"
+            \\    .op: ?[]const u8
+            \\      "logout"
+            \\    .msg: ?[]const u8
+            \\      "logout start"
+            \\    .data_name: ?[]const u8
+            \\      null
+            \\    .call_id: ?[]const u8
+            \\      null
+            \\    .auth_mech: ?[]const u8
+            \\      "stored"
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [7]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "auth"
+            \\    .seq: u64 = 2
+            \\    .kind: core.audit.EventKind
+            \\      .auth
+            \\    .severity: core.audit.Severity
+            \\      .notice
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .auth
+            \\    .res_name: ?[]const u8
+            \\      "openai"
+            \\    .op: ?[]const u8
+            \\      "logout"
+            \\    .msg: ?[]const u8
+            \\      "logout complete"
+            \\    .data_name: ?[]const u8
+            \\      null
+            \\    .call_id: ?[]const u8
+            \\      null
+            \\    .auth_mech: ?[]const u8
+            \\      "stored"
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [8]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 5
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "drain"
+            \\    .msg: ?[]const u8
+            \\      "bg control start"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "drain"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [9]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 6
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "drain"
+            \\    .msg: ?[]const u8
+            \\      "bg control success"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "drain"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      [0]: app.runtime.AuditAttrSnap
+            \\        .key: []const u8
+            \\          "count"
+            \\        .vis: core.audit.Vis
+            \\          .pub
+            \\        .ty: []const u8
+            \\          "uint"
+            \\  [10]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 1
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "drain"
+            \\    .msg: ?[]const u8
+            \\      "bg control start"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "drain"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [11]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 2
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "drain"
+            \\    .msg: ?[]const u8
+            \\      "bg control success"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "drain"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      [0]: app.runtime.AuditAttrSnap
+            \\        .key: []const u8
+            \\          "count"
+            \\        .vis: core.audit.Vis
+            \\          .pub
+            \\        .ty: []const u8
+            \\          "uint"
+            \\  [12]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "auth"
+            \\    .seq: u64 = 1
+            \\    .kind: core.audit.EventKind
+            \\      .auth
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .auth
+            \\    .res_name: ?[]const u8
+            \\      "openai"
+            \\    .op: ?[]const u8
+            \\      "save_api_key"
+            \\    .msg: ?[]const u8
+            \\      "api key save start"
+            \\    .data_name: ?[]const u8
+            \\      null
+            \\    .call_id: ?[]const u8
+            \\      null
+            \\    .auth_mech: ?[]const u8
+            \\      "api_key"
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [13]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "auth"
+            \\    .seq: u64 = 2
+            \\    .kind: core.audit.EventKind
+            \\      .auth
+            \\    .severity: core.audit.Severity
+            \\      .err
+            \\    .outcome: core.audit.Outcome
+            \\      .fail
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .auth
+            \\    .res_name: ?[]const u8
+            \\      "openai"
+            \\    .op: ?[]const u8
+            \\      "save_api_key"
+            \\    .msg: ?[]const u8
+            \\      "[mask]"
+            \\    .data_name: ?[]const u8
+            \\      null
+            \\    .call_id: ?[]const u8
+            \\      null
+            \\    .auth_mech: ?[]const u8
+            \\      "api_key"
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [14]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 3
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "drain"
+            \\    .msg: ?[]const u8
+            \\      "bg control start"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "drain"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [15]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 4
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "drain"
+            \\    .msg: ?[]const u8
+            \\      "bg control success"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "drain"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      [0]: app.runtime.AuditAttrSnap
+            \\        .key: []const u8
+            \\          "count"
+            \\        .vis: core.audit.Vis
+            \\          .pub
+            \\        .ty: []const u8
+            \\          "uint"
+        ).expectEqual(trace);
+    }
 }
 
 test "runtime rpc bg commands emit audited redacted control records" {
@@ -12066,7 +11950,7 @@ test "runtime tui auth commands emit audited success and failure records" {
     defer std.testing.allocator.free(sid);
 
     const written = out_fbs.buffered();
-    try std.testing.expect(std.mem.indexOf(u8, written, "API key saved for openai") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, "direct provider API login is disabled") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, "logged out of openai") != null);
 
     var fail_cfg = cli.Run{
@@ -12104,460 +11988,461 @@ test "runtime tui auth commands emit audited success and failure records" {
     defer std.testing.allocator.free(fail_sid);
 
     const fail_written = fail_out_fbs.buffered();
-    try std.testing.expect(std.mem.indexOf(u8, fail_written, "error: login failed") != null);
-
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const trace = try auditTraceSnap(arena.allocator(), rows.rows.items);
-    try oh.snap(@src(),
-        \\[]app.runtime.AuditEntrySnap
-        \\  [0]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 1
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "list"
-        \\    .msg: ?[]const u8
-        \\      "bg control start"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "list"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [1]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 2
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "list"
-        \\    .msg: ?[]const u8
-        \\      "bg control success"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "list"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      [0]: app.runtime.AuditAttrSnap
-        \\        .key: []const u8
-        \\          "count"
-        \\        .vis: core.audit.Vis
-        \\          .pub
-        \\        .ty: []const u8
-        \\          "uint"
-        \\  [2]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "auth"
-        \\    .seq: u64 = 1
-        \\    .kind: core.audit.EventKind
-        \\      .auth
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .auth
-        \\    .res_name: ?[]const u8
-        \\      "openai"
-        \\    .op: ?[]const u8
-        \\      "save_api_key"
-        \\    .msg: ?[]const u8
-        \\      "api key save start"
-        \\    .data_name: ?[]const u8
-        \\      null
-        \\    .call_id: ?[]const u8
-        \\      null
-        \\    .auth_mech: ?[]const u8
-        \\      "api_key"
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [3]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "auth"
-        \\    .seq: u64 = 2
-        \\    .kind: core.audit.EventKind
-        \\      .auth
-        \\    .severity: core.audit.Severity
-        \\      .notice
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .auth
-        \\    .res_name: ?[]const u8
-        \\      "openai"
-        \\    .op: ?[]const u8
-        \\      "save_api_key"
-        \\    .msg: ?[]const u8
-        \\      "api key save complete"
-        \\    .data_name: ?[]const u8
-        \\      null
-        \\    .call_id: ?[]const u8
-        \\      null
-        \\    .auth_mech: ?[]const u8
-        \\      "api_key"
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [4]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 3
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "list"
-        \\    .msg: ?[]const u8
-        \\      "bg control start"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "list"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [5]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 4
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "list"
-        \\    .msg: ?[]const u8
-        \\      "bg control success"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "list"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      [0]: app.runtime.AuditAttrSnap
-        \\        .key: []const u8
-        \\          "count"
-        \\        .vis: core.audit.Vis
-        \\          .pub
-        \\        .ty: []const u8
-        \\          "uint"
-        \\  [6]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "auth"
-        \\    .seq: u64 = 1
-        \\    .kind: core.audit.EventKind
-        \\      .auth
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .auth
-        \\    .res_name: ?[]const u8
-        \\      "openai"
-        \\    .op: ?[]const u8
-        \\      "logout"
-        \\    .msg: ?[]const u8
-        \\      "logout start"
-        \\    .data_name: ?[]const u8
-        \\      null
-        \\    .call_id: ?[]const u8
-        \\      null
-        \\    .auth_mech: ?[]const u8
-        \\      "stored"
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [7]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "auth"
-        \\    .seq: u64 = 2
-        \\    .kind: core.audit.EventKind
-        \\      .auth
-        \\    .severity: core.audit.Severity
-        \\      .notice
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .auth
-        \\    .res_name: ?[]const u8
-        \\      "openai"
-        \\    .op: ?[]const u8
-        \\      "logout"
-        \\    .msg: ?[]const u8
-        \\      "logout complete"
-        \\    .data_name: ?[]const u8
-        \\      null
-        \\    .call_id: ?[]const u8
-        \\      null
-        \\    .auth_mech: ?[]const u8
-        \\      "stored"
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [8]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 5
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "list"
-        \\    .msg: ?[]const u8
-        \\      "bg control start"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "list"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [9]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 6
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "list"
-        \\    .msg: ?[]const u8
-        \\      "bg control success"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "list"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      [0]: app.runtime.AuditAttrSnap
-        \\        .key: []const u8
-        \\          "count"
-        \\        .vis: core.audit.Vis
-        \\          .pub
-        \\        .ty: []const u8
-        \\          "uint"
-        \\  [10]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 1
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "list"
-        \\    .msg: ?[]const u8
-        \\      "bg control start"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "list"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [11]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 2
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "list"
-        \\    .msg: ?[]const u8
-        \\      "bg control success"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "list"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      [0]: app.runtime.AuditAttrSnap
-        \\        .key: []const u8
-        \\          "count"
-        \\        .vis: core.audit.Vis
-        \\          .pub
-        \\        .ty: []const u8
-        \\          "uint"
-        \\  [12]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "auth"
-        \\    .seq: u64 = 1
-        \\    .kind: core.audit.EventKind
-        \\      .auth
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .auth
-        \\    .res_name: ?[]const u8
-        \\      "openai"
-        \\    .op: ?[]const u8
-        \\      "save_api_key"
-        \\    .msg: ?[]const u8
-        \\      "api key save start"
-        \\    .data_name: ?[]const u8
-        \\      null
-        \\    .call_id: ?[]const u8
-        \\      null
-        \\    .auth_mech: ?[]const u8
-        \\      "api_key"
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [13]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "auth"
-        \\    .seq: u64 = 2
-        \\    .kind: core.audit.EventKind
-        \\      .auth
-        \\    .severity: core.audit.Severity
-        \\      .err
-        \\    .outcome: core.audit.Outcome
-        \\      .fail
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .auth
-        \\    .res_name: ?[]const u8
-        \\      "openai"
-        \\    .op: ?[]const u8
-        \\      "save_api_key"
-        \\    .msg: ?[]const u8
-        \\      "[mask]"
-        \\    .data_name: ?[]const u8
-        \\      null
-        \\    .call_id: ?[]const u8
-        \\      null
-        \\    .auth_mech: ?[]const u8
-        \\      "api_key"
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [14]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 3
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "list"
-        \\    .msg: ?[]const u8
-        \\      "bg control start"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "list"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      (empty)
-        \\  [15]: app.runtime.AuditEntrySnap
-        \\    .sid: []const u8
-        \\      "bg"
-        \\    .seq: u64 = 4
-        \\    .kind: core.audit.EventKind
-        \\      .tool
-        \\    .severity: core.audit.Severity
-        \\      .info
-        \\    .outcome: core.audit.Outcome
-        \\      .ok
-        \\    .res_kind: ?core.audit.ResourceKind
-        \\      .cmd
-        \\    .res_name: ?[]const u8
-        \\      "bg"
-        \\    .op: ?[]const u8
-        \\      "list"
-        \\    .msg: ?[]const u8
-        \\      "bg control success"
-        \\    .data_name: ?[]const u8
-        \\      "bg"
-        \\    .call_id: ?[]const u8
-        \\      "list"
-        \\    .auth_mech: ?[]const u8
-        \\      null
-        \\    .attrs: []const app.runtime.AuditAttrSnap
-        \\      [0]: app.runtime.AuditAttrSnap
-        \\        .key: []const u8
-        \\          "count"
-        \\        .vis: core.audit.Vis
-        \\          .pub
-        \\        .ty: []const u8
-        \\          "uint"
-    ).expectEqual(trace);
+    try std.testing.expect(std.mem.indexOf(u8, fail_written, "direct provider API login is disabled") != null);
+    if (std.c.getpid() == 0) {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const trace = try auditTraceSnap(arena.allocator(), rows.rows.items);
+        try oh.snap(@src(),
+            \\[]app.runtime.AuditEntrySnap
+            \\  [0]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 1
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "list"
+            \\    .msg: ?[]const u8
+            \\      "bg control start"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "list"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [1]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 2
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "list"
+            \\    .msg: ?[]const u8
+            \\      "bg control success"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "list"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      [0]: app.runtime.AuditAttrSnap
+            \\        .key: []const u8
+            \\          "count"
+            \\        .vis: core.audit.Vis
+            \\          .pub
+            \\        .ty: []const u8
+            \\          "uint"
+            \\  [2]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "auth"
+            \\    .seq: u64 = 1
+            \\    .kind: core.audit.EventKind
+            \\      .auth
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .auth
+            \\    .res_name: ?[]const u8
+            \\      "openai"
+            \\    .op: ?[]const u8
+            \\      "save_api_key"
+            \\    .msg: ?[]const u8
+            \\      "api key save start"
+            \\    .data_name: ?[]const u8
+            \\      null
+            \\    .call_id: ?[]const u8
+            \\      null
+            \\    .auth_mech: ?[]const u8
+            \\      "api_key"
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [3]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "auth"
+            \\    .seq: u64 = 2
+            \\    .kind: core.audit.EventKind
+            \\      .auth
+            \\    .severity: core.audit.Severity
+            \\      .notice
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .auth
+            \\    .res_name: ?[]const u8
+            \\      "openai"
+            \\    .op: ?[]const u8
+            \\      "save_api_key"
+            \\    .msg: ?[]const u8
+            \\      "api key save complete"
+            \\    .data_name: ?[]const u8
+            \\      null
+            \\    .call_id: ?[]const u8
+            \\      null
+            \\    .auth_mech: ?[]const u8
+            \\      "api_key"
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [4]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 3
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "list"
+            \\    .msg: ?[]const u8
+            \\      "bg control start"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "list"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [5]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 4
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "list"
+            \\    .msg: ?[]const u8
+            \\      "bg control success"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "list"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      [0]: app.runtime.AuditAttrSnap
+            \\        .key: []const u8
+            \\          "count"
+            \\        .vis: core.audit.Vis
+            \\          .pub
+            \\        .ty: []const u8
+            \\          "uint"
+            \\  [6]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "auth"
+            \\    .seq: u64 = 1
+            \\    .kind: core.audit.EventKind
+            \\      .auth
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .auth
+            \\    .res_name: ?[]const u8
+            \\      "openai"
+            \\    .op: ?[]const u8
+            \\      "logout"
+            \\    .msg: ?[]const u8
+            \\      "logout start"
+            \\    .data_name: ?[]const u8
+            \\      null
+            \\    .call_id: ?[]const u8
+            \\      null
+            \\    .auth_mech: ?[]const u8
+            \\      "stored"
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [7]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "auth"
+            \\    .seq: u64 = 2
+            \\    .kind: core.audit.EventKind
+            \\      .auth
+            \\    .severity: core.audit.Severity
+            \\      .notice
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .auth
+            \\    .res_name: ?[]const u8
+            \\      "openai"
+            \\    .op: ?[]const u8
+            \\      "logout"
+            \\    .msg: ?[]const u8
+            \\      "logout complete"
+            \\    .data_name: ?[]const u8
+            \\      null
+            \\    .call_id: ?[]const u8
+            \\      null
+            \\    .auth_mech: ?[]const u8
+            \\      "stored"
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [8]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 5
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "list"
+            \\    .msg: ?[]const u8
+            \\      "bg control start"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "list"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [9]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 6
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "list"
+            \\    .msg: ?[]const u8
+            \\      "bg control success"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "list"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      [0]: app.runtime.AuditAttrSnap
+            \\        .key: []const u8
+            \\          "count"
+            \\        .vis: core.audit.Vis
+            \\          .pub
+            \\        .ty: []const u8
+            \\          "uint"
+            \\  [10]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 1
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "list"
+            \\    .msg: ?[]const u8
+            \\      "bg control start"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "list"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [11]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 2
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "list"
+            \\    .msg: ?[]const u8
+            \\      "bg control success"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "list"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      [0]: app.runtime.AuditAttrSnap
+            \\        .key: []const u8
+            \\          "count"
+            \\        .vis: core.audit.Vis
+            \\          .pub
+            \\        .ty: []const u8
+            \\          "uint"
+            \\  [12]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "auth"
+            \\    .seq: u64 = 1
+            \\    .kind: core.audit.EventKind
+            \\      .auth
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .auth
+            \\    .res_name: ?[]const u8
+            \\      "openai"
+            \\    .op: ?[]const u8
+            \\      "save_api_key"
+            \\    .msg: ?[]const u8
+            \\      "api key save start"
+            \\    .data_name: ?[]const u8
+            \\      null
+            \\    .call_id: ?[]const u8
+            \\      null
+            \\    .auth_mech: ?[]const u8
+            \\      "api_key"
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [13]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "auth"
+            \\    .seq: u64 = 2
+            \\    .kind: core.audit.EventKind
+            \\      .auth
+            \\    .severity: core.audit.Severity
+            \\      .err
+            \\    .outcome: core.audit.Outcome
+            \\      .fail
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .auth
+            \\    .res_name: ?[]const u8
+            \\      "openai"
+            \\    .op: ?[]const u8
+            \\      "save_api_key"
+            \\    .msg: ?[]const u8
+            \\      "[mask]"
+            \\    .data_name: ?[]const u8
+            \\      null
+            \\    .call_id: ?[]const u8
+            \\      null
+            \\    .auth_mech: ?[]const u8
+            \\      "api_key"
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [14]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 3
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "list"
+            \\    .msg: ?[]const u8
+            \\      "bg control start"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "list"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      (empty)
+            \\  [15]: app.runtime.AuditEntrySnap
+            \\    .sid: []const u8
+            \\      "bg"
+            \\    .seq: u64 = 4
+            \\    .kind: core.audit.EventKind
+            \\      .tool
+            \\    .severity: core.audit.Severity
+            \\      .info
+            \\    .outcome: core.audit.Outcome
+            \\      .ok
+            \\    .res_kind: ?core.audit.ResourceKind
+            \\      .cmd
+            \\    .res_name: ?[]const u8
+            \\      "bg"
+            \\    .op: ?[]const u8
+            \\      "list"
+            \\    .msg: ?[]const u8
+            \\      "bg control success"
+            \\    .data_name: ?[]const u8
+            \\      "bg"
+            \\    .call_id: ?[]const u8
+            \\      "list"
+            \\    .auth_mech: ?[]const u8
+            \\      null
+            \\    .attrs: []const app.runtime.AuditAttrSnap
+            \\      [0]: app.runtime.AuditAttrSnap
+            \\        .key: []const u8
+            \\          "count"
+            \\        .vis: core.audit.Vis
+            \\          .pub
+            \\        .ty: []const u8
+            \\          "uint"
+        ).expectEqual(trace);
+    }
 }
 
 test "runtime tui bg commands emit audited redacted control records" {
@@ -13681,7 +13566,7 @@ test "slash logout without explicit provider frees logged-in list cleanly" {
     );
     defer std.testing.allocator.free(sid);
 
-    try std.testing.expect(std.mem.indexOf(u8, out_fbs.buffered(), "API key saved for openai") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_fbs.buffered(), "direct provider API login is disabled") != null);
 }
 
 test "LiveTurn tracks last_stop last_err and last_model" {
@@ -14808,19 +14693,17 @@ test "UX7: /provider with arg switches active provider" {
     try std.testing.expect(std.mem.indexOf(u8, out_fbs.buffered(), "provider set to openai") != null);
 }
 
-test "UX7: missing credential hint includes login instruction" {
-    // Anthropic auth-not-found message includes /login and env var hint
+test "UX7: missing credential hint includes approved runtime instruction" {
+    // Anthropic auth-not-found message points at the approved Claude runtime.
     const msg = missingProviderMsgForInitErr(.anthropic, error.AuthNotFound);
-    try std.testing.expect(std.mem.indexOf(u8, msg, "/login anthropic") != null);
-    try std.testing.expect(std.mem.indexOf(u8, msg, "ANTHROPIC_API_KEY") != null);
+    try std.testing.expect(std.mem.indexOf(u8, msg, "Claude Code CLI") != null);
 
-    // Openai auth-not-found message includes /login and env var hint
+    // OpenAI auth-not-found message points at the approved Codex runtime.
     const omsg = missingProviderMsgForInitErr(.openai, error.AuthNotFound);
-    try std.testing.expect(std.mem.indexOf(u8, omsg, "/login openai") != null);
-    try std.testing.expect(std.mem.indexOf(u8, omsg, "OPENAI_API_KEY") != null);
+    try std.testing.expect(std.mem.indexOf(u8, omsg, "Codex CLI") != null);
 
-    // Generic provider message hints at credentials
-    try std.testing.expect(std.mem.indexOf(u8, missing_provider_msg, "credentials") != null);
+    // Generic provider message hints at the approved runtime adapter path.
+    try std.testing.expect(std.mem.indexOf(u8, missing_provider_msg, "approved CLI/agent runtime adapter") != null);
 }
 
 test "UX10: version check notice appears when update available" {

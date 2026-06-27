@@ -305,7 +305,7 @@ const rule_map = std.StaticStringMap(Rule).initComptime(.{
         "AuthNotFound",
         Rule{
             .summary = "no credentials found",
-            .next = "run /login or set ANTHROPIC_API_KEY",
+            .next = "configure an approved CLI/agent runtime adapter",
         },
     },
     .{
@@ -389,14 +389,14 @@ const rule_map = std.StaticStringMap(Rule).initComptime(.{
         "ProviderNotConfigured",
         Rule{
             .summary = "no provider configured",
-            .next = "run /login or set ANTHROPIC_API_KEY to configure a provider",
+            .next = "set --provider-cmd/PZ_PROVIDER_CMD to an approved CLI/agent runtime adapter",
         },
     },
     .{
         "MissingProviderStream",
         Rule{
             .summary = "no provider available",
-            .next = "run /login to authenticate or set an API key",
+            .next = "use Claude Code CLI, Codex CLI/app/ACP, or Antigravity via an approved adapter",
         },
     },
     .{
