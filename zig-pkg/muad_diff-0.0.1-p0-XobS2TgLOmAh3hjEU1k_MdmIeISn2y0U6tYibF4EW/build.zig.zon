@@ -1,0 +1,34 @@
+// Zig package metadata for muad_diff
+.{
+    .name = .muad_diff,
+
+    .version = "0.0.1",
+
+    .minimum_zig_version = "0.16.0",
+
+    .fingerprint = 0xcf462719a1974fa7,
+
+    .dependencies = .{
+        .clap = .{
+            .url = "git+https://github.com/Hejsil/zig-clap?ref=0.11.0#5289e0753cd274d65344bef1c114284c633536ea",
+            .hash = "clap-0.11.0-oBajB-HnAQDPCKYzwF7rO3qDFwRcD39Q0DALlTSz5H7e",
+        },
+        .ztap = .{
+            .path = "../ztap",
+        },
+        // .obelizmo = .{
+        //     .path = "../obelizmo",
+        // },
+    },
+
+    .paths = .{
+        "all_tests.zig",
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "corpus",
+        "tools",
+        "LICENSE",
+        "README.md",
+    },
+}
