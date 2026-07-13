@@ -4,6 +4,21 @@ Hard-won patterns and anti-patterns from building pz. **Update this file at the 
 
 ---
 
+## Session Notes (2026-07-13)
+
+### Worked Well
+- Route public-fork Actions jobs with the full self-hosted label set and reject
+  fork pull requests in a job-level condition, which GitHub evaluates before
+  runner assignment.
+- Keep active Jujutsu workspace leases keyed by stable change ID; a working-copy
+  commit ID changes whenever the workspace is snapshotted.
+
+### Do Not Do
+- Do not change workflows to self-hosted labels until the repository runner API
+  proves an online matching runner; unmatched jobs queue instead of falling back.
+- Do not retain hosted-runner matrices or artifact handoff jobs when one local
+  runner can execute the same release packaging deterministically in one job.
+
 ## Session Notes (2026-07-12)
 
 ### Worked Well
