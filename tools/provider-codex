@@ -64,6 +64,7 @@ const child = spawnSync(
   "codex",
   [
     "exec",
+    "--skip-git-repo-check",
     "-m",
     model,
     "-c",
