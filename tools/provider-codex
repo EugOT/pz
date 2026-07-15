@@ -40,7 +40,10 @@ function promptFromRequest(req) {
   }
   if (Array.isArray(req.tools) && req.tools.length > 0) {
     const tools = req.tools
-      .map((tool) => `- ${tool.name}: ${tool.desc ?? ""}\n  schema: ${tool.schema ?? "{}"}`)
+      .map(
+        (tool) =>
+          `- ${tool.name}: ${tool.desc ?? ""}\n  schema: ${tool.schema ?? "{}"}`,
+      )
       .join("\n");
     chunks.push(`<available_pz_tools>\n${tools}\n</available_pz_tools>`);
   }
@@ -57,13 +60,15 @@ try {
 }
 
 const model = String(req.model || "gpt-5.5").trim() || "gpt-5.5";
-const effort = (Bun.env.PZ_CODEX_REASONING_EFFORT || "medium").trim() || "medium";
+const effort =
+  (Bun.env.PZ_CODEX_REASONING_EFFORT || "medium").trim() || "medium";
 const prompt = promptFromRequest(req);
 
 const child = spawnSync(
   "codex",
   [
     "exec",
+    "--skip-git-repo-check",
     "-m",
     model,
     "-c",
@@ -78,7 +83,10 @@ const child = spawnSync(
 
 if (child.status !== 0) {
   const err = String(child.stderr ?? "").trim();
-  frame("err", err || child.error?.message || `codex exec exited ${child.status}`);
+  frame(
+    "err",
+    err || child.error?.message || `codex exec exited ${child.status}`,
+  );
   stop("err");
   process.exit(0);
 }
