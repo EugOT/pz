@@ -1,4 +1,8 @@
 //! Child-process transport: pipe-based provider for local models.
+//!
+//! CEL-851: approved CLIProxyAPI adapter is `pz-provider-cliproxyapi` (Responses
+//! over loopback). This module only serializes the request wire and streams
+//! stdout frames; it must not inject gateway tokens into env/argv.
 const builtin = @import("builtin");
 const std = @import("std");
 const sandbox = @import("../sandbox.zig");

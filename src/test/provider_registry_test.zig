@@ -26,6 +26,8 @@ comptime {
     _ = mistral;
     _ = groq;
     _ = deepseek;
+    // CEL-851: cliproxyapi registry row must remain resolvable.
+    _ = registry.resolveProvider("cliproxyapi");
 }
 
 // A cross-module integration test that proves the registry and compat layer
