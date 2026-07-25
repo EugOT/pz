@@ -1,0 +1,343 @@
+#!/usr/bin/env bun
+// Fail-closed CLIProxyAPI Responses adapter for pz (CEL-851).
+// Reads pz provider-cmd JSON from stdin; emits line frames on stdout.
+//
+// Security contract:
+// - Loopback only: http://127.0.0.1:8317
+// - Bearer from cliproxyapi-client-token at request time (process memory only)
+// - Never reads OPENAI_API_KEY / Codex OAuth / argv token injection
+// - Never falls back to codex exec, alternate models, or cloud endpoints
+// - Default model identity: gpt-5.6-sol (gateway outage/auth failure is visible)
+
+import { spawnSync } from "node:child_process";
+
+const GATEWAY_BASE = "http://127.0.0.1:8317";
+const RESPONSES_URL = `${GATEWAY_BASE}/v1/responses`;
+const DEFAULT_MODEL = "gpt-5.6-sol";
+const TOKEN_HELPER = "cliproxyapi-client-token";
+
+function frame(tag, value) {
+  const text = String(value ?? "");
+  if (text.length === 0) return;
+  for (const line of text.split(/\r?\n/)) {
+    if (line.length > 0) process.stdout.write(`${tag}:${line}\n`);
+  }
+}
+
+function stop(reason) {
+  process.stdout.write(`stop:${reason}\n`);
+}
+
+function fail(message) {
+  frame("err", message);
+  stop("err");
+  process.exit(0);
+}
+
+function loadGatewayToken() {
+  const child = spawnSync(TOKEN_HELPER, [], {
+    encoding: "utf8",
+    env: process.env,
+  });
+  if (child.error) {
+    throw new Error(`token helper unavailable: ${child.error.message}`);
+  }
+  if (child.status !== 0) {
+    const detail = String(child.stderr ?? "").trim();
+    throw new Error(
+      detail || `token helper exited ${child.status ?? "unknown"}`,
+    );
+  }
+  const token = String(child.stdout ?? "").trim();
+  if (token.length === 0) {
+    throw new Error("token helper returned empty token");
+  }
+  // Keep only in this stack frame / closure; never put into env or argv.
+  return token;
+}
+
+function partToInputItems(msg) {
+  const items = [];
+  const role = msg.role ?? "user";
+  const parts = Array.isArray(msg.parts) ? msg.parts : [];
+
+  if (role === "tool") {
+    for (const part of parts) {
+      if (part?.type === "tool_result") {
+        items.push({
+          type: "function_call_output",
+          call_id: String(part.id ?? ""),
+          output: String(part.out ?? ""),
+        });
+      }
+    }
+    return items;
+  }
+
+  const textChunks = [];
+  for (const part of parts) {
+    switch (part?.type) {
+      case "text":
+        if (part.text) textChunks.push(String(part.text));
+        break;
+      case "tool_call":
+        if (textChunks.length > 0) {
+          items.push({
+            role: role === "system" ? "developer" : role,
+            content: [{ type: "input_text", text: textChunks.join("\n") }],
+          });
+          textChunks.length = 0;
+        }
+        items.push({
+          type: "function_call",
+          call_id: String(part.id ?? ""),
+          name: String(part.name ?? ""),
+          arguments: String(part.args ?? "{}"),
+        });
+        break;
+      default:
+        break;
+    }
+  }
+  if (textChunks.length > 0) {
+    items.push({
+      role: role === "system" ? "developer" : role === "assistant" ? "assistant" : "user",
+      content: [{ type: "input_text", text: textChunks.join("\n") }],
+    });
+  }
+  return items;
+}
+
+function buildBody(req) {
+  const model = String(req.model || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
+  const input = [];
+  for (const msg of req.msgs ?? []) {
+    input.push(...partToInputItems(msg));
+  }
+
+  const body = {
+    model,
+    stream: true,
+    store: false,
+    input,
+  };
+
+  const tools = Array.isArray(req.tools) ? req.tools : [];
+  if (tools.length > 0) {
+    body.tools = tools.map((tool) => {
+      let parameters = { type: "object" };
+      try {
+        parameters = JSON.parse(tool.schema || "{}");
+      } catch {
+        parameters = { type: "object" };
+      }
+      return {
+        type: "function",
+        name: String(tool.name ?? ""),
+        description: String(tool.desc ?? ""),
+        parameters,
+        strict: false,
+      };
+    });
+  }
+
+  const opts = req.opts ?? {};
+  if (opts.max_out != null) {
+    body.max_output_tokens = Number(opts.max_out);
+  }
+  if (opts.thinking === "adaptive" || opts.thinking == null) {
+    // leave gateway defaults
+  } else if (opts.thinking === "budget") {
+    body.reasoning = { effort: "minimal", summary: "auto" };
+  } else if (opts.thinking === "off") {
+    body.reasoning = { effort: "none" };
+  }
+
+  return body;
+}
+
+function summarizeHttpError(status, raw) {
+  const text = String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, 240);
+  return text.length > 0
+    ? `gateway HTTP ${status}: ${text}`
+    : `gateway HTTP ${status}`;
+}
+
+async function consumeResponsesStream(res, signal) {
+  if (!res.body) {
+    fail("gateway returned empty body");
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  let pendingTool = null;
+  let sawStop = false;
+
+  const emitToolStop = () => {
+    if (!pendingTool) return;
+    const id = pendingTool.id || "call";
+    const name = pendingTool.name || "unknown";
+    const args = pendingTool.args || "{}";
+    frame("tool_call", `${id}|${name}|${args}`);
+    stop("tool");
+    sawStop = true;
+    pendingTool = null;
+  };
+
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        let line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim();
+        if (data.length === 0 || data === "[DONE]") continue;
+
+        let ev;
+        try {
+          ev = JSON.parse(data);
+        } catch {
+          continue;
+        }
+        const type = ev?.type;
+        if (type === "response.output_text.delta" && ev.delta) {
+          frame("text", ev.delta);
+        } else if (
+          type === "response.reasoning_summary_text.delta" &&
+          ev.delta
+        ) {
+          frame("thinking", ev.delta);
+        } else if (type === "response.output_item.added") {
+          const item = ev.item;
+          if (item?.type === "function_call") {
+            pendingTool = {
+              id: item.call_id ?? "",
+              name: item.name ?? "",
+              args: item.arguments ?? "",
+            };
+          }
+        } else if (type === "response.function_call_arguments.delta") {
+          if (pendingTool && ev.delta) {
+            pendingTool.args = `${pendingTool.args ?? ""}${ev.delta}`;
+          }
+        } else if (type === "response.function_call_arguments.done") {
+          if (pendingTool) {
+            if (ev.arguments != null) pendingTool.args = String(ev.arguments);
+            if (ev.call_id) pendingTool.id = String(ev.call_id);
+            if (ev.name) pendingTool.name = String(ev.name);
+          }
+        } else if (type === "response.output_item.done") {
+          const item = ev.item;
+          if (item?.type === "function_call") {
+            pendingTool = {
+              id: item.call_id ?? pendingTool?.id ?? "",
+              name: item.name ?? pendingTool?.name ?? "",
+              args: item.arguments ?? pendingTool?.args ?? "{}",
+            };
+            emitToolStop();
+            return;
+          }
+        } else if (type === "response.completed") {
+          const usage = ev.response?.usage;
+          if (usage) {
+            const inn = usage.input_tokens ?? 0;
+            const out = usage.output_tokens ?? 0;
+            const tot = usage.total_tokens ?? inn + out;
+            frame("usage", `${inn},${out},${tot}`);
+          }
+          stop("done");
+          sawStop = true;
+          return;
+        } else if (type === "response.failed" || type === "error") {
+          const msg =
+            ev.message ||
+            ev.error?.message ||
+            "gateway response failed";
+          fail(msg);
+          return;
+        }
+      }
+    }
+  } catch (err) {
+    if (signal.aborted || err?.name === "AbortError") {
+      stop("canceled");
+      return;
+    }
+    fail(err?.message ?? String(err));
+    return;
+  }
+
+  if (signal.aborted) {
+    stop("canceled");
+    return;
+  }
+  if (!sawStop) {
+    if (pendingTool) {
+      emitToolStop();
+      return;
+    }
+    fail("gateway stream ended without completion");
+  }
+}
+
+const raw = await Bun.stdin.text();
+
+let req;
+try {
+  req = JSON.parse(raw);
+} catch (err) {
+  fail(`invalid pz provider request JSON: ${err?.message ?? err}`);
+}
+
+const ac = new AbortController();
+const onAbort = () => ac.abort();
+process.on("SIGTERM", onAbort);
+process.on("SIGINT", onAbort);
+
+let token;
+try {
+  token = loadGatewayToken();
+} catch (err) {
+  fail(err?.message ?? String(err));
+}
+
+const body = buildBody(req);
+
+let res;
+try {
+  res = await fetch(RESPONSES_URL, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      accept: "text/event-stream",
+    },
+    body: JSON.stringify(body),
+    signal: ac.signal,
+  });
+} catch (err) {
+  if (ac.signal.aborted || err?.name === "AbortError") {
+    stop("canceled");
+    process.exit(0);
+  }
+  fail(`gateway unreachable: ${err?.message ?? err}`);
+} finally {
+  // Drop token reference ASAP after header construction.
+  token = null;
+}
+
+if (!res.ok) {
+  const rawErr = await res.text().catch(() => "");
+  fail(summarizeHttpError(res.status, rawErr));
+}
+
+await consumeResponsesStream(res, ac.signal);
+process.exit(0);
