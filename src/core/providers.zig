@@ -155,7 +155,7 @@ test "providers exports every new module's Cfg/Client (criterion 1)" {
     try testing.expectEqualStrings("api.groq.com", groq.Cfg.api_host);
     try testing.expectEqualStrings("api.deepseek.com", deepseek.Cfg.api_host);
     // registry/compat/config exports resolve to the expected modules.
-    try testing.expect(registry.count == 7);
+    try testing.expect(registry.count == 8);
     try testing.expect(@hasDecl(compat, "usageToCanonical"));
     try testing.expect(@hasDecl(config, "load"));
 }

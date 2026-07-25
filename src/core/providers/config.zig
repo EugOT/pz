@@ -6,6 +6,11 @@
 //! a new name is added; a wildcard pattern (e.g. `"openrouter/*"`) applies to
 //! every model name that matches the pattern when no exact entry wins.
 //!
+//! CEL-851: `provider: "cliproxyapi"` is a valid models.json provider tag for
+//! loopback CLIProxyAPI Responses metadata. Active runtime still requires an
+//! explicit `--provider-cmd`/`PZ_PROVIDER_CMD=pz-provider-cliproxyapi`; there is
+//! no silent default switch away from `pz-provider-codex`.
+//!
 //! Design invariants:
 //!   - Arena ownership: the loaded map, every duped string, and the wildcard
 //!     list live in `Config.arena`. `Config.deinit()` frees them all at once.

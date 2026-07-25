@@ -48,7 +48,7 @@ for raw wire bytes; `ohsnap` for multi-field structs.
 Add a `ProviderTag` variant and a `ProviderInfo` row in `registry.zig`:
 
 ```zig
-pub const ProviderTag = enum { anthropic, openai, openrouter, google, mistral, groq, deepseek, acme };
+pub const ProviderTag = enum { anthropic, openai, openrouter, google, mistral, groq, deepseek, cliproxyapi, acme };
 
 // in the providers table:
 .{
@@ -116,6 +116,15 @@ the existing per-provider `testStream`/`testParse` helpers. The full suite
 - **Azure OpenAI** — same OpenAI wire format but a per-deployment host/path:
   keep registry metadata separate from runtime policy. Active use requires an
   approved adapter.
+- **CLIProxyAPI (CEL-851)** — loopback Responses provider at
+  `http://127.0.0.1:8317/v1/responses`. Registry tag `cliproxyapi`,
+  `auth_type = gateway_helper`. Runtime adapter:
+  `PZ_PROVIDER_CMD=pz-provider-cliproxyapi` (or `--provider-cmd` / installed
+  `bin/pz-provider-cliproxyapi`). The adapter loads the bearer via
+  `cliproxyapi-client-token` at request time (memory only; never env/argv) and
+  fail-closes on gateway/auth errors. Default model identity is `gpt-5.6-sol`.
+  Do not self-route native ChatGPT/Codex subscriptions through this path; keep
+  `pz-provider-codex` until CEL-775 records a supersede decision.
 
 ## Error paths & precedence
 

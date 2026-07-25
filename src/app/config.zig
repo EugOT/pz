@@ -9,7 +9,10 @@ fn defaultIo() std.Io {
 
 pub const model_default = "default";
 pub const provider_default = "default";
+/// Default adapter remains Codex CLI until CEL-775 records a supersede decision.
 pub const provider_cmd_default = "pz-provider-codex";
+/// Explicit CEL-851 loopback CLIProxyAPI Responses adapter (never auto-selected).
+pub const provider_cmd_cliproxyapi = "pz-provider-cliproxyapi";
 pub const session_dir_default = ".pz/sessions";
 pub const auto_cfg_path = ".pz/settings.json";
 pub const policy_rel_path = ".pz/policy.json";
