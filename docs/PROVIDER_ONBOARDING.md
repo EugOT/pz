@@ -123,8 +123,9 @@ the existing per-provider `testStream`/`testParse` helpers. The full suite
   `bin/pz-provider-cliproxyapi`). The adapter loads the bearer via
   `cliproxyapi-client-token` at request time (memory only; never env/argv) and
   fail-closes on gateway/auth errors. Default model identity is `gpt-5.6-sol`.
-  Do not self-route native ChatGPT/Codex subscriptions through this path; keep
-  `pz-provider-codex` until CEL-775 records a supersede decision.
+  Default adapter is `pz-provider-cliproxyapi` (estate standard). Native
+  ChatGPT/Codex CLI self-routing is out of scope for this adapter; use the
+  host `codex` binary directly when you need the native subscription path.
 
 ## Error paths & precedence
 

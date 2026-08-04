@@ -6586,7 +6586,7 @@ test "dynamic provider rejects a non-matching provider with a named error" {
 }
 
 const default_model = "gpt-5.6-sol";
-const default_provider = "codex";
+const default_provider = "cliproxyapi";
 
 fn resolveDefault(model: []const u8) []const u8 {
     return if (std.mem.eql(u8, model, "default")) default_model else model;

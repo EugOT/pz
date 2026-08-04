@@ -7,9 +7,8 @@
 //! every model name that matches the pattern when no exact entry wins.
 //!
 //! CEL-851: `provider: "cliproxyapi"` is a valid models.json provider tag for
-//! loopback CLIProxyAPI Responses metadata. Active runtime still requires an
-//! explicit `--provider-cmd`/`PZ_PROVIDER_CMD=pz-provider-cliproxyapi`; there is
-//! no silent default switch away from `pz-provider-codex`.
+//! loopback CLIProxyAPI Responses metadata. Default runtime adapter is
+//! `pz-provider-cliproxyapi` (cliproxyapi-client-token; loopback :8317).
 //!
 //! Design invariants:
 //!   - Arena ownership: the loaded map, every duped string, and the wildcard

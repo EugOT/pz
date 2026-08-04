@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 - Native OpenAI streaming provider (`/v1/responses`) with text, reasoning, tool-call, usage, and stop/error event mapping.
 
 ### Changed
+- Default provider command adapter is now `pz-provider-cliproxyapi` (loopback CLIProxyAPI + `cliproxyapi-client-token`). Removed the Codex CLI adapter alternate (`tools/provider-codex` / `pz-provider-codex`).
 - Direct provider runtime paths now fail closed unless `--provider-cmd` or `PZ_PROVIDER_CMD` supplies an approved CLI adapter.
 - `/login` and RPC login now reject direct provider credential capture instead of saving API keys or starting provider OAuth.
 - Runtime native-provider selection is now provider-aware (`anthropic` and `openai`) instead of Anthropic-only.

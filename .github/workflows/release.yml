@@ -42,8 +42,8 @@ jobs:
       - name: package
         run: |
           cd zig-out/bin
-          test -x pz-provider-codex
-          tar czf ../../${{ matrix.artifact }}.tar.gz pz pz-provider-codex
+          test -x pz-provider-cliproxyapi
+          tar czf ../../${{ matrix.artifact }}.tar.gz pz pz-provider-cliproxyapi
           cd ../..
 
       - name: upload artifact

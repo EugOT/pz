@@ -99,7 +99,6 @@ pub fn build(b: *std.Build) void {
     });
     exe.root_module.addOptions("build_options", options);
     b.installArtifact(exe);
-    b.installFile("tools/provider-codex", "bin/pz-provider-codex");
     b.installFile("tools/provider-cliproxyapi", "bin/pz-provider-cliproxyapi");
     test_options.addOptionPath("pz_bin_path", exe.getEmittedBin());
 
