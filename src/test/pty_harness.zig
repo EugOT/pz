@@ -2914,23 +2914,23 @@ test "UX6 walkthrough: new and name" {
     try std.testing.expect(out.output.len > 0);
 }
 
-test "UX7 walkthrough: default provider command uses codex adapter" {
+test "UX7 walkthrough: default provider command uses cliproxyapi adapter" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDirPath(std.testing.io, "home/.pz");
     try tmp.dir.createDirPath(std.testing.io, "bin");
     try tmp.dir.writeFile(std.testing.io, .{
-        .sub_path = "bin/pz-provider-codex",
+        .sub_path = "bin/pz-provider-cliproxyapi",
         .data =
         \\#!/bin/sh
         \\cat >/dev/null
-        \\printf 'text:default codex adapter\nstop:done\n'
+        \\printf 'text:default cliproxyapi adapter\nstop:done\n'
         ,
     });
     try tmp.dir.setFilePermissions(
         std.testing.io,
-        "bin/pz-provider-codex",
+        "bin/pz-provider-cliproxyapi",
         .fromMode(0o755),
         .{},
     );
@@ -2948,12 +2948,12 @@ test "UX7 walkthrough: default provider command uses codex adapter" {
     defer alloc.free(path);
     try env.put("PATH", path);
 
-    // Start pz with no explicit provider-cmd. The default pz-provider-codex
+    // Start pz with no explicit provider-cmd. The default pz-provider-cliproxyapi
     // adapter on PATH should handle the request, not a direct provider client.
     const steps = [_]InteractiveStep{
         .{ .wait_for = .{ .text = "drop files", .timeout_ms = 8000 } },
         .{ .inject = "hello\n" },
-        .{ .wait_for = .{ .text = "default codex adapter", .timeout_ms = 10000 } },
+        .{ .wait_for = .{ .text = "default cliproxyapi adapter", .timeout_ms = 10000 } },
         .{ .inject = "\x03\x03" },
         .{ .sleep = 500 },
     };
@@ -2963,7 +2963,7 @@ test "UX7 walkthrough: default provider command uses codex adapter" {
     }, &steps);
     defer out.deinit(alloc);
 
-    try std.testing.expect(std.mem.indexOf(u8, out.output, "default codex adapter") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.output, "default cliproxyapi adapter") != null);
 }
 
 test "UX8 walkthrough: bg run and list" {

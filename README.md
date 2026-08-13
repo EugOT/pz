@@ -88,11 +88,11 @@ Release builds require `-Dgit-hash=<hash>` and embed `CHANGELOG.md`. Debug build
 # Canonical state lives under ~/.pz/ and ./.pz/
 pz
 
-# Default approved provider command adapter
-pz --provider codex --model gpt-5.6-sol
+# Default approved provider: loopback CLIProxyAPI (Sol/Luna court)
+pz --provider cliproxyapi --model gpt-5.6-sol
 
-# Explicit approved provider command adapter override
-PZ_PROVIDER_CMD='pz-provider-codex' pz --provider codex --model gpt-5.6-sol
+# Explicit adapter override (same default)
+PZ_PROVIDER_CMD='pz-provider-cliproxyapi' pz --provider cliproxyapi --model gpt-5.6-luna
 
 # Headless
 pz --print "explain this codebase"

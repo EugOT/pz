@@ -4,6 +4,14 @@ Hard-won patterns and anti-patterns from building pz. **Update this file at the 
 
 ---
 
+## Session Notes (2026-08-13)
+
+### Worked Well
+- Validate provider tool schemas before acquiring credentials or contacting the gateway, and keep the empty-schema default constrained to an object with no declared properties.
+
+### Do Not Do
+- Do not catch and discard malformed SSE JSON. Surface corrupt or truncated gateway frames through the provider error protocol.
+
 ## Session Notes (2026-07-12)
 
 ### Worked Well

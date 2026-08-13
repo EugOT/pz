@@ -108,7 +108,7 @@ function partToInputItems(msg) {
   return items;
 }
 
-function buildBody(req) {
+export function buildBody(req) {
   const model = String(req.model || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
   const input = [];
   for (const msg of req.msgs ?? []) {
@@ -125,15 +125,30 @@ function buildBody(req) {
   const tools = Array.isArray(req.tools) ? req.tools : [];
   if (tools.length > 0) {
     body.tools = tools.map((tool) => {
-      let parameters = { type: "object" };
-      try {
-        parameters = JSON.parse(tool.schema || "{}");
-      } catch {
-        parameters = { type: "object" };
+      const name = String(tool.name ?? "");
+      const rawSchema = String(tool.schema ?? "").trim();
+      let parameters = { type: "object", properties: {} };
+      if (rawSchema.length > 0) {
+        try {
+          parameters = JSON.parse(rawSchema);
+        } catch (err) {
+          throw new Error(
+            `invalid tool schema for ${JSON.stringify(name || "<unnamed>")}: ${err?.message ?? err}`,
+          );
+        }
+        if (
+          parameters == null ||
+          typeof parameters !== "object" ||
+          Array.isArray(parameters)
+        ) {
+          throw new Error(
+            `invalid tool schema for ${JSON.stringify(name || "<unnamed>")}: expected a JSON object`,
+          );
+        }
       }
       return {
         type: "function",
-        name: String(tool.name ?? ""),
+        name,
         description: String(tool.desc ?? ""),
         parameters,
         strict: false,
@@ -161,6 +176,14 @@ function summarizeHttpError(status, raw) {
   return text.length > 0
     ? `gateway HTTP ${status}: ${text}`
     : `gateway HTTP ${status}`;
+}
+
+export function parseSseData(data) {
+  try {
+    return JSON.parse(data);
+  } catch (err) {
+    throw new Error(`invalid gateway SSE JSON: ${err?.message ?? err}`);
+  }
 }
 
 async function consumeResponsesStream(res, signal) {
@@ -201,12 +224,7 @@ async function consumeResponsesStream(res, signal) {
         const data = line.slice(5).trim();
         if (data.length === 0 || data === "[DONE]") continue;
 
-        let ev;
-        try {
-          ev = JSON.parse(data);
-        } catch {
-          continue;
-        }
+        const ev = parseSseData(data);
         const type = ev?.type;
         if (type === "response.output_text.delta" && ev.delta) {
           frame("text", ev.delta);
@@ -288,56 +306,65 @@ async function consumeResponsesStream(res, signal) {
   }
 }
 
-const raw = await Bun.stdin.text();
+async function main() {
+  const raw = await Bun.stdin.text();
 
-let req;
-try {
-  req = JSON.parse(raw);
-} catch (err) {
-  fail(`invalid pz provider request JSON: ${err?.message ?? err}`);
-}
-
-const ac = new AbortController();
-const onAbort = () => ac.abort();
-process.on("SIGTERM", onAbort);
-process.on("SIGINT", onAbort);
-
-let token;
-try {
-  token = loadGatewayToken();
-} catch (err) {
-  fail(err?.message ?? String(err));
-}
-
-const body = buildBody(req);
-
-let res;
-try {
-  res = await fetch(RESPONSES_URL, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${token}`,
-      "content-type": "application/json",
-      accept: "text/event-stream",
-    },
-    body: JSON.stringify(body),
-    signal: ac.signal,
-  });
-} catch (err) {
-  if (ac.signal.aborted || err?.name === "AbortError") {
-    stop("canceled");
-    process.exit(0);
+  let req;
+  try {
+    req = JSON.parse(raw);
+  } catch (err) {
+    fail(`invalid pz provider request JSON: ${err?.message ?? err}`);
   }
-  fail(`gateway unreachable: ${err?.message ?? err}`);
-} finally {
-  // Drop token reference ASAP after header construction.
-  token = null;
+
+  const ac = new AbortController();
+  const onAbort = () => ac.abort();
+  process.on("SIGTERM", onAbort);
+  process.on("SIGINT", onAbort);
+
+  let body;
+  try {
+    body = buildBody(req);
+  } catch (err) {
+    fail(err?.message ?? String(err));
+  }
+
+  let token;
+  try {
+    token = loadGatewayToken();
+  } catch (err) {
+    fail(err?.message ?? String(err));
+  }
+
+  let res;
+  try {
+    res = await fetch(RESPONSES_URL, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        accept: "text/event-stream",
+      },
+      body: JSON.stringify(body),
+      signal: ac.signal,
+    });
+  } catch (err) {
+    if (ac.signal.aborted || err?.name === "AbortError") {
+      stop("canceled");
+      process.exit(0);
+    }
+    fail(`gateway unreachable: ${err?.message ?? err}`);
+  } finally {
+    // Drop token reference ASAP after header construction.
+    token = null;
+  }
+
+  if (!res.ok) {
+    const rawErr = await res.text().catch(() => "");
+    fail(summarizeHttpError(res.status, rawErr));
+  }
+
+  await consumeResponsesStream(res, ac.signal);
+  process.exit(0);
 }
 
-if (!res.ok) {
-  const rawErr = await res.text().catch(() => "");
-  fail(summarizeHttpError(res.status, rawErr));
-}
-
-await consumeResponsesStream(res, ac.signal);
-process.exit(0);
+if (import.meta.main) await main();
