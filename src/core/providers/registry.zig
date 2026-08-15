@@ -25,6 +25,8 @@ pub const ProviderTag = enum {
     mistral,
     groq,
     deepseek,
+    /// Local CLIProxyAPI loopback gateway (CEL-851). Not a cloud vendor.
+    cliproxyapi,
 };
 
 /// Authentication scheme a provider expects.
@@ -33,6 +35,9 @@ pub const AuthType = enum {
     oauth,
     /// Static API key.
     api_key,
+    /// Local gateway bearer obtained via mode-restricted helper at request time
+    /// (never env/argv). Used by CLIProxyAPI loopback only.
+    gateway_helper,
 };
 
 /// Wire format the provider speaks.
@@ -143,6 +148,17 @@ const entries = [_]struct { []const u8, ProviderInfo }{
         .thinking_field_name = "reasoning_content",
         .base_url_env = "DEEPSEEK_BASE_URL",
     } },
+    .{ "cliproxyapi", .{
+        .provider_tag = .cliproxyapi,
+        .api_host = "127.0.0.1:8317",
+        .api_path = "/v1/responses",
+        .auth_type = .gateway_helper,
+        .request_format = .openai_compat,
+        .auth_header_name = "authorization",
+        .thinking_field_name = "reasoning",
+        // Documented override name only; the approved adapter ignores non-loopback.
+        .base_url_env = "CLIPROXYAPI_BASE_URL",
+    } },
 };
 
 /// Comptime lookup table. Built once at compile time; zero runtime cost.
@@ -231,7 +247,7 @@ test "resolveProvider returns anthropic native format" {
     try testing.expectEqualStrings("thinking", info.thinking_field_name.?);
 }
 
-test "resolveProvider returns 7 distinct OpenAI-compatible + native providers" {
+test "resolveProvider returns OpenAI-compatible + native + cliproxyapi providers" {
     const expect_compat = [_][]const u8{ "openai", "openrouter", "google", "mistral", "groq", "deepseek" };
     for (expect_compat) |name| {
         const info = resolveProvider(name).?;
@@ -240,8 +256,18 @@ test "resolveProvider returns 7 distinct OpenAI-compatible + native providers" {
         try testing.expect(info.api_host.len > 0);
         try testing.expect(info.api_path[0] == '/');
     }
-    // 6 compat + anthropic = 7 total.
-    try testing.expectEqual(@as(usize, 7), count);
+    // 6 cloud compat + anthropic + cliproxyapi = 8 total.
+    try testing.expectEqual(@as(usize, 8), count);
+}
+
+test "resolveProvider cliproxyapi is loopback Responses with gateway_helper auth" {
+    const info = resolveProvider("cliproxyapi").?;
+    try testing.expectEqual(ProviderTag.cliproxyapi, info.provider_tag);
+    try testing.expectEqualStrings("127.0.0.1:8317", info.api_host);
+    try testing.expectEqualStrings("/v1/responses", info.api_path);
+    try testing.expectEqual(AuthType.gateway_helper, info.auth_type);
+    try testing.expectEqual(RequestFormat.openai_compat, info.request_format);
+    try testing.expectEqualStrings("CLIPROXYAPI_BASE_URL", info.base_url_env);
 }
 
 test "resolveProvider host/path map per provider" {
@@ -283,10 +309,11 @@ test "byTag matches resolveProvider for every tag" {
 
 test "names returns all canonical keys in order" {
     const all = names();
-    try testing.expectEqual(@as(usize, 7), all.len);
+    try testing.expectEqual(@as(usize, 8), all.len);
     try testing.expectEqualStrings("anthropic", all[0]);
     try testing.expectEqualStrings("openai", all[1]);
     try testing.expectEqualStrings("deepseek", all[6]);
+    try testing.expectEqualStrings("cliproxyapi", all[7]);
     // Every name round-trips through resolveProvider.
     for (all) |name| try testing.expect(resolveProvider(name) != null);
 }
