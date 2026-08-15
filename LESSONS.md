@@ -4,6 +4,15 @@ Hard-won patterns and anti-patterns from building pz. **Update this file at the 
 
 ---
 
+## Session Notes (2026-07-12)
+
+### Worked Well
+- Emit privacy-minimized tool activity from the shared `ModeSink` provider-event seam; policy and approval checks can reject a call before its dispatch runs, but the provider tool-call event still represents real harness activity.
+- Keep lifecycle stop data in an owned session-id copy so `/new` or `/resume` cannot leave a deferred hook holding freed session memory.
+
+### Did Not Work
+- Deferring `stop` inside the `if (sink)` block emitted it at the end of that block, before the prompt. Lifecycle defers must be registered in the enclosing runtime scope.
+
 ## Session Notes (2026-06-19)
 
 ### Worked Well
@@ -227,3 +236,9 @@ Detecting ESC during streaming requires a dedicated InputWatcher thread (mirrors
 - Don't assume `generateSummary` can be reused for different output shapes — verify the actual struct
 - Don't use `tool_result` events for non-tool data — Anthropic API validates tool_use pairing
 - Don't claim proofs verify "existing code" when they model planned code — label clearly
+
+## Session Notes (2026-06-22)
+
+### Runtime Policy Cutovers
+- Direct-provider runtime work must fail closed in the app entry points, not only in docs. Gate native provider construction behind `--provider-cmd`/`PZ_PROVIDER_CMD`, make `/login` refuse credential capture, and update tests so API-key save expectations cannot silently re-enable direct provider APIs.
+- Real-provider E2E/PTY tests must skip unless they exercise an approved CLI adapter path. Ambient `ANTHROPIC_API_KEY`, OAuth files, or copied `~/.pz/auth.json` are not acceptable validation paths for this fork.

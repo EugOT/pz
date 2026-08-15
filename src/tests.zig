@@ -1,5 +1,6 @@
 //! Aggregated test imports for `zig build test`.
 comptime {
+    _ = @import("app/args.zig");
     _ = @import("app/cli.zig");
     _ = @import("app/changelog.zig");
     _ = @import("app/tls.zig");
@@ -14,14 +15,30 @@ comptime {
     _ = @import("core/providers/http_client.zig");
     _ = @import("core/providers/openai.zig");
     _ = @import("core/providers/models.zig");
+    _ = @import("core/providers.zig");
+    _ = @import("core/providers/registry.zig");
+    _ = @import("core/providers/compat.zig");
+    _ = @import("core/providers/config.zig");
+    _ = @import("core/providers/openrouter.zig");
+    _ = @import("core/providers/google.zig");
+    _ = @import("core/providers/mistral.zig");
+    _ = @import("core/providers/groq.zig");
+    _ = @import("core/providers/deepseek.zig");
     _ = @import("modes/mode.zig");
+    _ = @import("modes/print/format.zig");
+    _ = @import("modes/rpc.zig");
+    _ = @import("modes/tui/panels.zig");
+    _ = @import("modes/tui/frame.zig");
     _ = @import("modes/print/run.zig");
     _ = @import("modes/tui/harness.zig");
+    _ = @import("modes/tui/overlay.zig");
+    _ = @import("modes/tui/image.zig");
     _ = @import("modes/tui/table_layout.zig");
     _ = @import("modes/tui/vscreen.zig");
     _ = @import("modes/tui/test.zig");
     _ = @import("perf/baseline.zig");
     _ = @import("core/skill.zig");
+    _ = @import("core/resource.zig");
     _ = @import("core/policy.zig");
     _ = @import("core/shell.zig");
     _ = @import("core/lru.zig");
