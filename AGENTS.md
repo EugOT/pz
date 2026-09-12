@@ -119,3 +119,10 @@ Update `LESSONS.md` at the end of the session with new do-more and do-not-do les
 
 For release work, import and follow `.claude/skills/release/SKILL.md` in addition to this file.
 Release prep must include a `CHANGELOG.md` entry for the new version before tagging.
+
+## Readiness Rule
+
+Every change starts from a Linear `TEO-*` issue with a ready `readiness/v1` record (canonical contract in `EugOT/dotfiles` `readiness/`; vendored validator in `.readiness/`).
+Run `nu .readiness/readiness.nu check --issue TEO-n --base origin/main` before editing; act only on `ready`.
+Reference the issue in the bookmark/branch name or PR title. The `Readiness Gate` check enforces the same record on every pull request; the release skill runs it with `--require-evidence` before tagging.
+Never edit the Linear block to change a verdict.

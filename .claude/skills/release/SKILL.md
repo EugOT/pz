@@ -18,6 +18,16 @@ user_invocable: true
 
 ## Procedure
 
+### 0. Readiness gate (blocking)
+
+A release is `release` blast radius under the shared `readiness/v1` contract (canonical in `EugOT/dotfiles` `readiness/`, vendored in `.readiness/`). Before touching the version:
+
+```bash
+nu .readiness/readiness.nu check --issue TEO-n --files build.zig.zon --require-evidence --ref "0git rev-parse HEAD)"
+```
+
+Stop unless the verdict is `ready`. The record must list `Eugene3dotdev/pz`; `source-validation` and `release-verification` evidence must be recorded for the head that is being tagged (record the test run from step 3 with `nu .readiness/readiness.nu evidence --issue TEO-n --kind source-validation --control-point agent:release-skill`, and the cross-platform build with `--kind release-verification`). Never edit the Linear block to change the verdict.
+
 ### 1. Determine current version and bump level
 
 Read `build.zig.zon` and extract current `.version` field.

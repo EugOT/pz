@@ -1,0 +1,46 @@
+# Readiness adapter (readiness/v1) — consumes the canonical contract from
+# Eugene3dotdev/dotfiles readiness/. pz publishes tagged releases through
+# .github/workflows/release.yml; the release skill is the agent path that
+# tags, so it runs the readiness check with --require-evidence before tagging.
+adapter: readiness-adapter/v1
+contract_version: readiness/v1
+repo: Eugene3dotdev/pz
+issue_prefix: TEO
+canonical: Eugene3dotdev/dotfiles:readiness
+path_classes:
+  - glob: ".github/**"
+    class: local
+  - glob: "mise.toml"
+    class: local
+  - glob: "docs/**"
+    class: local
+  - glob: "**/*.md"
+    class: local
+  - glob: ".readiness/**"
+    class: local
+  - glob: "lean/**"
+    class: local
+  - glob: "proofs/**"
+    class: local
+  - glob: "**"
+    class: release
+control_points:
+  - id: gh:readiness-gate
+    kind: github-workflow
+    path: .github/workflows/readiness.yml
+    enforces: true
+    required_check: "Readiness Gate"
+  - id: gh:release
+    kind: github-workflow
+    path: .github/workflows/release.yml
+    enforces: false
+    evidence: [release-verification]
+    note: tag-triggered build and GitHub release; the tag is created by the release skill, which is the enforcing agent path
+  - id: agent:release-skill
+    kind: agent-release-skill
+    path: .claude/skills/release/SKILL.md
+    enforces: true
+    note: step 0 runs `readiness.nu check --require-evidence` before bumping and tagging
+exempt_actors: []
+ignore_paths:
+  - ".github/workflows/ci.yml.disabled"

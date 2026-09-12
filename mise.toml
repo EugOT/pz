@@ -1,0 +1,4 @@
+# Toolchain for the readiness gate workflow (jdx/mise-action installs from
+# this file). Zig is installed by mlugg/setup-zig in the release workflow.
+[tools]
+"aqua:nushell/nushell" = "0.109.1"

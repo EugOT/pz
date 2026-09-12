@@ -1,0 +1,38 @@
+# Readiness gate (readiness/v1) — canonical contract and validator in
+# Eugene3dotdev/dotfiles readiness/; .readiness/ holds the vendored copy.
+# The pull request must reference a Linear TEO issue whose readiness record
+# is ready and lists this repository. Fails closed without LINEAR_API_KEY.
+name: Readiness
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: readiness-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Readiness Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: install nushell from mise.toml
+        uses: jdx/mise-action@v4
+        with:
+          version: 2026.8.12
+      - name: verify the vendored validator
+        run: nu --no-config-file .readiness/readiness.nu lock
+      - name: validate the readiness record
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          ACTOR: ${{ github.event.pull_request.user.login }}
+        run: nu --no-config-file .readiness/readiness.nu check --actor "$ACTOR"
