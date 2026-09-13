@@ -25,17 +25,22 @@ path_classes:
   - glob: "**"
     class: release
 control_points:
-  - id: gh:readiness-gate
-    kind: github-workflow
-    path: .github/workflows/readiness.yml
+  - id: broker:readiness-gate
+    kind: broker-status
     enforces: true
     required_check: "Readiness Gate"
+    note: posted by the broker in Eugene3dotdev/dotfiles; this repository holds no Linear credential
   - id: gh:release
     kind: github-workflow
     path: .github/workflows/release.yml
-    enforces: false
+    enforces: true
+    marker: "assert-status"
+    check_name: "pz/release"
     evidence: [release-verification]
-    note: tag-triggered build and GitHub release; the tag is created by the release skill, which is the enforcing agent path
+    note: >-
+      tag-triggered build and GitHub release. Its first job reads the broker's verdict back with the
+      workflow token and refuses an ungated commit; the run publishes its own result as a commit
+      status for the broker to record
   - id: agent:release-skill
     kind: agent-release-skill
     path: .claude/skills/release/SKILL.md

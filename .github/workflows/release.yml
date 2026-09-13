@@ -7,9 +7,35 @@ on:
 
 permissions:
   contents: write
+  statuses: write
 
 jobs:
+  # A tagged release is `release` blast radius. The readiness record for the
+  # tagged commit is validated by the broker in Eugene3dotdev/dotfiles, which
+  # posts the `Readiness Gate` commit status; this job reads that verdict back
+  # with the workflow token, so no Linear credential lives in this repository.
+  # An absent status fails the release: the broker has not judged this commit.
+  gate:
+    name: readiness gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: install nushell from mise.toml
+        uses: jdx/mise-action@v4
+        with:
+          version: 2026.8.12
+      - name: verify the vendored readiness validator
+        run: nu --no-config-file .readiness/readiness.nu lock
+      - name: require a green readiness gate on this commit
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: nu --no-config-file .readiness/readiness.nu assert-status
+
   build:
+    needs: gate
     name: build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -58,6 +84,10 @@ jobs:
     steps:
       - name: checkout
         uses: actions/checkout@v4
+      - name: install nushell from mise.toml
+        uses: jdx/mise-action@v4
+        with:
+          version: 2026.8.12
 
       - name: download artifacts
         uses: actions/download-artifact@v4
@@ -89,3 +119,16 @@ jobs:
             pz-x86_64-linux.tar.gz
             pz-aarch64-linux.tar.gz
             pz-aarch64-macos.tar.gz
+
+      # Publish what this release proved as a commit status. The broker turns
+      # it into release-verification evidence on the Linear issue.
+      - name: publish the release verification
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+        run: |
+          nu --no-config-file .readiness/readiness.nu publish-status \
+            --context "pz/release" --state "$STATE" --url "$RUN_URL" \
+            --description "three-target release build and GitHub release"

@@ -124,5 +124,5 @@ Release prep must include a `CHANGELOG.md` entry for the new version before tagg
 
 Every change starts from a Linear `TEO-*` issue with a ready `readiness/v1` record (canonical contract in `EugOT/dotfiles` `readiness/`; vendored validator in `.readiness/`).
 Run `nu .readiness/readiness.nu check --issue TEO-n --base origin/main` before editing; act only on `ready`.
-Reference the issue in the bookmark/branch name or PR title. The `Readiness Gate` check enforces the same record on every pull request; the release skill runs it with `--require-evidence` before tagging.
+Reference the issue in the bookmark/branch name or PR title. Enforcement is brokered: the canonical repository validates the record and posts the `Readiness Gate` status this repository's branch protection requires, so no Linear key lives here. Without a key, `nu .readiness/readiness.nu assert-status` reads that verdict back. The release workflow refuses a commit the broker has not passed.
 Never edit the Linear block to change a verdict.
